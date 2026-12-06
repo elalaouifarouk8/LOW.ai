@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Custom AI</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #1a1d27;
+      --border: #2a2f3f;
+      --text: #e6e8ef;
+      --muted: #9aa0b4;
+      --accent: #4f8cff;
+      --user-msg: #23304d;
+      --ai-msg: #1a1d27;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      padding: 14px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    header h1 { font-size: 1.1rem; font-weight: 700; color: var(--accent); }
+
+    .api-box {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .api-box input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      width: 240px;
+    }
+
+    #chat-container {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      max-width: 900px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .msg {
+      max-width: 82%;
+      padding: 12px 16px;
+      border-radius: 14px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+
+    .msg.user {
+      background: var(--user-msg);
+      align-self: flex-start;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg.ai {
+      background: var(--ai-msg);
+      border: 1px solid var(--border);
+      align-self: flex-end;
+      border-bottom-left-radius: 4px;
+    }
+
+    .input-area {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 14px 20px;
+    }
+
+    .input-wrapper {
+      max-width: 900px;
+      margin: 0 auto;
+      display: flex;
+      gap: 10px;
+    }
+
+    textarea {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 12px;
+      resize: none;
+      height: 50px;
+      font-size: 0.95rem;
+      outline: none;
+    }
+
+    textarea:focus { border-color: var(--accent); }
+
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 12px;
+      padding: 0 20px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>⚡ المساعد الذكي الخاص بي</h1>
+    <div class="api-box">
+      <input type="password" id="apiKey" placeholder="حط Gemini API Key هنا..." />
+    </div>
+  </header>
+
+  <div id="chat-container">
+    <div class="msg ai">أهلاً! أنا الذكاء الاصطناعي الخاص بيك. حط الـ API Key الفوق وسولني أي حاجة.</div>
+  </div>
+
+  <div class="input-area">
+    <div class="input-wrapper">
+      <textarea id="prompt" placeholder="كتب الرسالة ديالك هنا..."></textarea>
+      <button id="sendBtn" onclick="sendMessage()">إرسال</button>
+    </div>
+  </div>
+
+  <script>
+    const chatContainer = document.getElementById("chat-container");
+    const promptInput = document.getElementById("prompt");
+    const apiKeyInput = document.getElementById("apiKey");
+    const sendBtn = document.getElementById("sendBtn");
+
+    // حفظ الـ API Key فالمتصفح باش ما تبقاش تكتبو كل مرة
+    apiKeyInput.value = localStorage.getItem("my_ai_key") || "";
+    apiKeyInput.addEventListener("input", () => {
+      localStorage.setItem("my_ai_key", apiKeyInput.value.trim());
+    });
+
+    // شخصية الـ AI ديالك (بدلها على حساب شنو بغيتي)
+    const SYSTEM_INSTRUCTION = "أنت مساعد ذكي، سريع، وعملي. جاوب بنفس لغة المستخدم (دارجة مغربية، عربية، فرنسية أو إنجليزية) بوضوح واختصار.";
+
+    // ذاكرة المحادثة
+    let conversationHistory = [];
+
+    function appendMessage(text, sender) {
+      const div = document.createElement("div");
+      div.className = `msg ${sender}`;
+      div.textContent = text;
+      chatContainer.appendChild(div);
+      chatContainer.scrollTop = chatContainer.scrollHeight;
+      return div;
+    }
+
+    promptInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    async function sendMessage() {
+      const text = promptInput.value.trim();
+      const apiKey = apiKeyInput.value.trim();
+
+      if (!text) return;
+      if (!apiKey) {
+        alert("عافاك دخل Gemini API Key الفوق باش يخدم الشات.");
+        return;
+      }
+
+      appendMessage(text, "user");
+      promptInput.value = "";
+      sendBtn.disabled = true;
+
+      conversationHistory.push({
+        role: "user",
+        parts: [{ text: text }]
+      });
+
+      const loadingMsg = appendMessage("كيفكر...", "ai");
+
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${AQ.Ab8RN6L1L5QikBHAhLpUKbydURHPoY-DPrA35UBxYgVO5Ppm1w}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              system_instruction: {
+                parts: [{ text: SYSTEM_INSTRUCTION }]
+              },
+              contents: conversationHistory
+            })
+          }
+        );
+
+        const data = await response.json();
+
+        if (data.error) {
+          loadingMsg.textContent = "وقع خطأ: " + data.error.message;
+        } else {
+          const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "ما وصلني حتى جواب.";
+          loadingMsg.textContent = reply;
+          conversationHistory.push({
+            role: "model",
+            parts: [{ text: reply }]
+          });
+        }
+      } catch (err) {
+        loadingMsg.textContent = "خطأ فالاتصال: " + err.message;
+      } finally {
+        sendBtn.disabled = false;
+        promptInput.focus();
+      }
+    }
+  </script>
+
+</body>
+</html>
