@@ -1,161 +1,704 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>My Custom AI</title>
-  <style>
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body {
-      margin: 0;
-      background: #131314;
-      color: #e3e3e3;
-      display: flex;
-      flex-direction: column;
-      height: 100vh;
-    }
-    header {
-      padding: 16px 24px;
-      background: #1e1f20;
-      font-weight: 600;
-      font-size: 1.1rem;
-      border-bottom: 1px solid #333537;
-    }
-    #chat-box {
-      flex: 1;
-      overflow-y: auto;
-      padding: 24px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      max-width: 800px;
-      width: 100%;
-      margin: 0 auto;
-    }
-    .msg {
-      padding: 12px 16px;
-      border-radius: 12px;
-      line-height: 1.5;
-      max-width: 80%;
-      white-space: pre-wrap;
-    }
-    .user {
-      background: #2b2c2f;
-      align-self: flex-end;
-    }
-    .ai {
-      background: #1e1f20;
-      border: 1px solid #333537;
-      align-self: flex-start;
-    }
-    #input-area {
-      display: flex;
-      gap: 10px;
-      padding: 16px 24px;
-      background: #1e1f20;
-      border-top: 1px solid #333537;
-      max-width: 800px;
-      width: 100%;
-      margin: 0 auto;
-    }
-    input {
-      flex: 1;
-      padding: 12px 16px;
-      border-radius: 24px;
-      border: 1px solid #444746;
-      background: #131314;
-      color: #fff;
-      font-size: 1rem;
-      outline: none;
-    }
-    input:focus { border-color: #a8c7fa; }
-    button {
-      padding: 12px 24px;
-      border-radius: 24px;
-      border: none;
-      background: #a8c7fa;
-      color: #062e6f;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-  </style>
-</head>
-<body>
-
-  <header>My AI Assistant</header>
-
-  <div id="chat-box"></div>
-
-  <form id="input-area">
-    <input type="text" id="prompt" placeholder="Ask anything..." autocomplete="off" required />
-    <button type="submit" id="send-btn">Send</button>
-  </form>
+  <title>Nexus AI — Interactive Assistant</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <!-- Marked.js for fast, reliable Markdown parsing -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <!-- DOMPurify for safe HTML rendering -->
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.6/dist/purify.min.js"></script>
 
   <script>
-    // 1. Paste your Google AI Studio API key below
-    const API_KEY = "YOUR_API_KEY_HERE";
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            surface: {
+              900: '#131314', // Main Gemini background
+              800: '#1e1f20', // Elevated cards / input
+              700: '#282a2c', // Hover / user bubble
+              600: '#333537', // Borders
+            },
+            accent: {
+              blue: '#a8c7fa',
+              purple: '#d0bcff',
+              glow: '#4285f4'
+            }
+          }
+        }
+      }
+    }
+  </script>
 
-    // 2. Customize how your AI behaves
-    const SYSTEM_PROMPT = "You are a helpful, direct, and adaptable AI collaborator. Lead with the direct answer first without introductory fluff. Match your tone and response length to the complexity of the question.";
-
-    const chatBox = document.getElementById("chat-box");
-    const form = document.getElementById("input-area");
-    const input = document.getElementById("prompt");
-    const sendBtn = document.getElementById("send-btn");
-
-    // Keeps track of the conversation history
-    const history = [];
-
-    function appendMessage(text, role) {
-      const div = document.createElement("div");
-      div.className = `msg ${role}`;
-      div.textContent = text;
-      chatBox.appendChild(div);
-      chatBox.scrollTop = chatBox.scrollHeight;
-      return div;
+  <style>
+    /* Custom scrollbar for a sleek dark-mode look */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #333537;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #4a4d50;
     }
 
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const userText = input.value.trim();
-      if (!userText) return;
+    /* Gradient text shimmer for the AI greeting */
+    .gemini-gradient-text {
+      background: linear-gradient(90deg, #4285f4 0%, #9b72cb 50%, #d96570 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
 
-      appendMessage(userText, "user");
-      history.push({ role: "user", parts: [{ text: userText }] });
+    /* Markdown Prose Styling inside AI Messages */
+    .ai-prose p {
+      margin-bottom: 0.75rem;
+      line-height: 1.65;
+    }
+    .ai-prose p:last-child {
+      margin-bottom: 0;
+    }
+    .ai-prose ul {
+      list-style-type: disc;
+      padding-left: 1.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .ai-prose ol {
+      list-style-type: decimal;
+      padding-left: 1.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .ai-prose li {
+      margin-bottom: 0.35rem;
+      line-height: 1.6;
+    }
+    .ai-prose strong {
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .ai-prose code:not(pre code) {
+      background-color: #282a2c;
+      color: #a8c7fa;
+      padding: 0.15rem 0.4rem;
+      border-radius: 0.375rem;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.875em;
+    }
+    .ai-prose pre {
+      margin: 0.85rem 0;
+      border-radius: 0.75rem;
+      overflow: hidden;
+      border: 1px solid #333537;
+      background-color: #18191a;
+    }
+    .ai-prose pre code {
+      display: block;
+      padding: 1rem;
+      overflow-x: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.85rem;
+      line-height: 1.5;
+      color: #e3e3e3;
+    }
 
-      input.value = "";
-      sendBtn.disabled = true;
-      const loadingMsg = appendMessage("Thinking...", "ai");
+    /* Thinking pulse animation */
+    @keyframes pulseDot {
+      0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+      40% { transform: scale(1); opacity: 1; }
+    }
+    .dot-1 { animation: pulseDot 1.4s infinite ease-in-out both; animation-delay: -0.32s; }
+    .dot-2 { animation: pulseDot 1.4s infinite ease-in-out both; animation-delay: -0.16s; }
+    .dot-3 { animation: pulseDot 1.4s infinite ease-in-out both; }
+  </style>
+</head>
+<body class="bg-surface-900 text-gray-100 font-sans h-screen flex flex-col overflow-hidden selection:bg-accent-blue/30 selection:text-white">
 
+  <!-- Top Navigation Header -->
+  <header class="flex items-center justify-between px-4 sm:px-6 py-3.5 bg-surface-900/90 backdrop-blur-md border-b border-surface-600/50 z-10 shrink-0">
+    <div class="flex items-center gap-3">
+      <!-- Sparkle AI Icon -->
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-500/20 via-purple-500/20 to-rose-500/20 border border-white/10 flex items-center justify-center shadow-inner">
+        <svg class="w-5 h-5 text-accent-blue" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C12 7.52285 16.4772 12 22 12C16.4772 12 12 16.4772 12 22C12 16.4772 7.52285 12 2 12C7.52285 12 12 7.52285 12 2Z"/>
+        </svg>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="font-semibold text-base sm:text-lg tracking-tight text-gray-100">Nexus AI</h1>
+          <span class="px-2 py-0.5 text-[11px] font-medium rounded-full bg-surface-800 text-accent-blue border border-surface-600">
+            Flash
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5 text-xs text-gray-400">
+          <span id="status-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span id="status-text">Ready & Online</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Header Controls -->
+    <div class="flex items-center gap-2">
+      <!-- Optional Custom Key Modal Trigger (for local offline portability) -->
+      <button id="settings-btn" title="API Key Settings" class="p-2.5 rounded-xl text-gray-400 hover:text-gray-100 hover:bg-surface-800 transition-colors">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+        </svg>
+      </button>
+
+      <!-- New Chat Button -->
+      <button id="new-chat-btn" class="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 text-gray-200 text-sm font-medium border border-surface-600/80 transition-all active:scale-95">
+        <svg class="w-4 h-4 text-accent-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+        </svg>
+        <span>New Chat</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Scrollable Chat Container -->
+  <main id="chat-container" class="flex-1 overflow-y-auto px-4 sm:px-6 py-6 scroll-smooth">
+    <div class="max-w-3xl mx-auto flex flex-col min-h-full">
+
+      <!-- Empty State / Welcome Screen -->
+      <div id="welcome-screen" class="my-auto py-8 flex flex-col items-start sm:items-center sm:text-center transition-opacity duration-300">
+        <div class="w-14 h-14 rounded-2xl bg-surface-800 border border-surface-600/70 flex items-center justify-center mb-6 shadow-lg">
+          <svg class="w-8 h-8 text-accent-blue" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2C12 7.52285 16.4772 12 22 12C16.4772 12 12 16.4772 12 22C12 16.4772 7.52285 12 2 12C7.52285 12 12 7.52285 12 2Z"/>
+          </svg>
+        </div>
+
+        <h2 class="text-3xl sm:text-4xl font-bold tracking-tight mb-2">
+          <span class="gemini-gradient-text">Hello there.</span>
+        </h2>
+        <p class="text-lg sm:text-xl text-gray-400 mb-8 max-w-lg">
+          I'm your direct, adaptable AI collaborator. What would you like to build, explore, or solve today?
+        </p>
+
+        <!-- Starter Suggestion Chips -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-2xl text-left">
+          <button type="button" data-prompt="Brainstorm 5 creative, low-budget weekend project ideas I can build with code." class="suggestion-chip group p-4 rounded-2xl bg-surface-800/80 hover:bg-surface-700 border border-surface-600/60 hover:border-accent-blue/50 transition-all flex flex-col justify-between gap-2">
+            <span class="text-sm font-medium text-gray-200 group-hover:text-white">Brainstorm creative ideas</span>
+            <span class="text-xs text-gray-400">5 weekend coding projects I can build</span>
+          </button>
+
+          <button type="button" data-prompt="Write a clean, well-commented Python script that fetches the current price of Bitcoin using a public API." class="suggestion-chip group p-4 rounded-2xl bg-surface-800/80 hover:bg-surface-700 border border-surface-600/60 hover:border-accent-blue/50 transition-all flex flex-col justify-between gap-2">
+            <span class="text-sm font-medium text-gray-200 group-hover:text-white">Write a quick Python script</span>
+            <span class="text-xs text-gray-400">Fetch live crypto prices via a public API</span>
+          </button>
+
+          <button type="button" data-prompt="Explain how quantum entanglement works using a simple everyday analogy in under 150 words." class="suggestion-chip group p-4 rounded-2xl bg-surface-800/80 hover:bg-surface-700 border border-surface-600/60 hover:border-accent-blue/50 transition-all flex flex-col justify-between gap-2">
+            <span class="text-sm font-medium text-gray-200 group-hover:text-white">Explain a complex topic simply</span>
+            <span class="text-xs text-gray-400">Quantum entanglement with an everyday analogy</span>
+          </button>
+
+          <button type="button" data-prompt="Give me a concise 3-step productivity framework to beat procrastination when starting a big task." class="suggestion-chip group p-4 rounded-2xl bg-surface-800/80 hover:bg-surface-700 border border-surface-600/60 hover:border-accent-blue/50 transition-all flex flex-col justify-between gap-2">
+            <span class="text-sm font-medium text-gray-200 group-hover:text-white">Beat procrastination fast</span>
+            <span class="text-xs text-gray-400">A 3-step framework for tackling big tasks</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Messages List -->
+      <div id="messages-list" class="flex flex-col gap-6 pb-4 hidden"></div>
+
+    </div>
+  </main>
+
+  <!-- Bottom Input Area -->
+  <footer class="px-4 sm:px-6 pb-4 pt-2 bg-surface-900 shrink-0">
+    <div class="max-w-3xl mx-auto">
+      <form id="chat-form" class="relative flex items-end gap-2 bg-surface-800 rounded-3xl border border-surface-600/90 focus-within:border-accent-blue/70 focus-within:ring-2 focus-within:ring-accent-blue/20 px-4 py-2.5 shadow-lg transition-all">
+        <textarea
+          id="prompt-input"
+          rows="1"
+          placeholder="Ask anything... (Shift + Enter for new line)"
+          class="w-full bg-transparent text-gray-100 placeholder-gray-400 text-base resize-none focus:outline-none max-h-40 py-1.5 leading-relaxed"
+        ></textarea>
+
+        <button
+          type="submit"
+          id="send-btn"
+          disabled
+          title="Send message"
+          class="p-2.5 rounded-full bg-accent-blue text-surface-900 hover:bg-blue-300 disabled:bg-surface-700 disabled:text-gray-500 disabled:cursor-not-allowed transition-all shrink-0 mb-0.5 active:scale-90"
+        >
+          <svg class="w-5 h-5 translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+          </svg>
+        </button>
+      </form>
+      <p class="text-center text-[11px] text-gray-500 mt-2">
+        Nexus AI can make mistakes. Verify important information.
+      </p>
+    </div>
+  </footer>
+
+  <!-- Custom API Key Modal (Optional for running standalone outside Canvas) -->
+  <div id="key-modal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+    <div class="bg-surface-800 border border-surface-600 rounded-2xl max-w-md w-full p-6 shadow-2xl">
+      <h3 class="text-lg font-semibold text-white mb-2">Gemini API Key</h3>
+      <p class="text-sm text-gray-400 mb-4">
+        Works automatically in this preview! If you download this HTML file to run locally on your computer, paste your free Google AI Studio key below.
+      </p>
+      <input
+        type="password"
+        id="custom-api-key"
+        placeholder="AIzaSy..."
+        class="w-full px-3.5 py-2.5 rounded-xl bg-surface-900 border border-surface-600 text-gray-100 text-sm focus:outline-none focus:border-accent-blue mb-4"
+      />
+      <div class="flex justify-end gap-2">
+        <button id="close-modal-btn" class="px-4 py-2 rounded-xl text-sm text-gray-300 hover:bg-surface-700 transition-colors">Cancel</button>
+        <button id="save-key-btn" class="px-4 py-2 rounded-xl text-sm font-medium bg-accent-blue text-surface-900 hover:bg-blue-300 transition-colors">Save Key</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Box -->
+  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 bg-surface-700 text-gray-100 text-xs font-medium px-4 py-2 rounded-full border border-surface-600 shadow-xl opacity-0 pointer-events-none transition-opacity duration-200 z-50">
+    Copied to clipboard
+  </div>
+
+  <script>
+    // =========================================================================
+    // CONFIGURATION & SYSTEM PERSONA
+    // =========================================================================
+    // Leave apiKey empty ("") so the runtime automatically injects credentials.
+    // Users running standalone can also supply a key via the key modal (stored in session).
+    let runtimeApiKey = "";
+
+    const SYSTEM_INSTRUCTION = `You are Nexus AI, a sleek, direct, witty, and adaptable AI collaborator modeled after Gemini.
+Rules for every response:
+1. Lead with the direct answer immediately—never use robotic filler intros like "Certainly!", "Sure, I can help with that!", or "As an AI...".
+2. Match your tone and response length to the complexity of the user's request: keep simple questions concise and punchy; use structured Markdown (bullet points, bold key terms, numbered steps, and clean code blocks) for deeper questions.
+3. Be candid, accurate, insightful, and genuinely helpful.`;
+
+    // =========================================================================
+    // STATE & DOM ELEMENTS
+    // =========================================================================
+    let conversationHistory = [];
+    let isGenerating = false;
+
+    const chatContainer = document.getElementById('chat-container');
+    const welcomeScreen = document.getElementById('welcome-screen');
+    const messagesList = document.getElementById('messages-list');
+    const chatForm = document.getElementById('chat-form');
+    const promptInput = document.getElementById('prompt-input');
+    const sendBtn = document.getElementById('send-btn');
+    const newChatBtn = document.getElementById('new-chat-btn');
+    const statusDot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+    const toast = document.getElementById('toast');
+
+    // Modal elements
+    const settingsBtn = document.getElementById('settings-btn');
+    const keyModal = document.getElementById('key-modal');
+    const closeModalBtn = document.getElementById('close-modal-btn');
+    const saveKeyBtn = document.getElementById('save-key-btn');
+    const customApiKeyInput = document.getElementById('custom-api-key');
+
+    // Configure Marked.js options
+    marked.setOptions({
+      breaks: true,
+      gfm: true
+    });
+
+    // =========================================================================
+    // HELPER UTILITIES
+    // =========================================================================
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.remove('opacity-0');
+      setTimeout(() => {
+        toast.classList.add('opacity-0');
+      }, 2000);
+    }
+
+    function copyTextToClipboard(text) {
+      const tempTextArea = document.createElement('textarea');
+      tempTextArea.value = text;
+      tempTextArea.style.position = 'fixed';
+      tempTextArea.style.left = '-9999px';
+      document.body.appendChild(tempTextArea);
+      tempTextArea.select();
       try {
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-              contents: history
-            })
-          }
-        );
+        document.execCommand('copy');
+        showToast('Copied to clipboard');
+      } catch (err) {
+        showToast('Unable to copy');
+      }
+      document.body.removeChild(tempTextArea);
+    }
 
-        const data = await response.json();
+    function setStatus(state) {
+      if (state === 'thinking') {
+        statusDot.className = 'w-2 h-2 rounded-full bg-accent-blue animate-ping';
+        statusText.textContent = 'Thinking...';
+      } else if (state === 'error') {
+        statusDot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        statusText.textContent = 'Connection issue';
+      } else {
+        statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        statusText.textContent = 'Ready & Online';
+      }
+    }
 
-        if (!response.ok) {
-          throw new Error(data.error?.message || "API request failed");
+    function scrollToBottom() {
+      chatContainer.scrollTo({
+        top: chatContainer.scrollHeight,
+        behavior: 'smooth'
+      });
+    }
+
+    // Auto-resize textarea height based on content
+    function adjustTextareaHeight() {
+      promptInput.style.height = 'auto';
+      promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
+      sendBtn.disabled = isGenerating || promptInput.value.trim().length === 0;
+    }
+
+    // =========================================================================
+    // MARKDOWN & CODE BLOCK ENHANCEMENT
+    // =========================================================================
+    function renderMarkdownSafely(rawMarkdown) {
+      const rawHtml = marked.parse(rawMarkdown);
+      const cleanHtml = DOMPurify.sanitize(rawHtml);
+      const wrapper = document.createElement('div');
+      wrapper.className = 'ai-prose text-gray-200 text-[15px]';
+      wrapper.innerHTML = cleanHtml;
+
+      // Enhance every <pre> code block with a header bar and Copy button
+      const preBlocks = wrapper.querySelectorAll('pre');
+      preBlocks.forEach((pre) => {
+        const codeEl = pre.querySelector('code');
+        const codeText = codeEl ? codeEl.innerText : pre.innerText;
+
+        // Detect language class if present (e.g., language-python)
+        let langLabel = 'code';
+        if (codeEl && codeEl.className) {
+          const match = codeEl.className.match(/language-(\w+)/);
+          if (match) langLabel = match[1];
         }
 
-        const aiText = data.candidates[0].content.parts[0].text;
-        loadingMsg.textContent = aiText;
-        history.push({ role: "model", parts: [{ text: aiText }] });
-      } catch (err) {
-        loadingMsg.textContent = "Error: " + err.message;
-      } finally {
-        sendBtn.disabled = false;
-        input.focus();
+        // Create top bar for the code block
+        const headerBar = document.createElement('div');
+        headerBar.className = 'flex items-center justify-between px-4 py-2 bg-surface-800 border-b border-surface-600/80 text-xs text-gray-400';
+
+        const langSpan = document.createElement('span');
+        langSpan.className = 'font-mono uppercase tracking-wider text-[11px]';
+        langSpan.textContent = langLabel;
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'flex items-center gap-1.5 text-gray-300 hover:text-white transition-colors py-0.5 px-2 rounded hover:bg-surface-700';
+        copyBtn.innerHTML = `
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          <span>Copy</span>
+        `;
+        copyBtn.addEventListener('click', () => {
+          copyTextToClipboard(codeText);
+          copyBtn.querySelector('span').textContent = 'Copied!';
+          setTimeout(() => {
+            copyBtn.querySelector('span').textContent = 'Copy';
+          }, 1800);
+        });
+
+        headerBar.appendChild(langSpan);
+        headerBar.appendChild(copyBtn);
+        pre.insertBefore(headerBar, pre.firstChild);
+      });
+
+      return wrapper;
+    }
+
+    // =========================================================================
+    // UI MESSAGE RENDERING
+    // =========================================================================
+    function switchToChatView() {
+      if (!welcomeScreen.classList.contains('hidden')) {
+        welcomeScreen.classList.add('hidden');
+        messagesList.classList.remove('hidden');
       }
+    }
+
+    function appendUserMessage(text) {
+      switchToChatView();
+
+      const row = document.createElement('div');
+      row.className = 'flex justify-end animate-fadeIn';
+
+      const bubble = document.createElement('div');
+      bubble.className = 'max-w-[85%] sm:max-w-[75%] bg-surface-700 text-gray-100 px-4 py-3 rounded-2xl rounded-tr-sm text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm border border-white/5';
+      bubble.textContent = text;
+
+      row.appendChild(bubble);
+      messagesList.appendChild(row);
+      scrollToBottom();
+    }
+
+    function appendThinkingBubble() {
+      switchToChatView();
+
+      const row = document.createElement('div');
+      row.id = 'thinking-row';
+      row.className = 'flex items-start gap-3.5';
+
+      row.innerHTML = `
+        <div class="w-8 h-8 rounded-full bg-surface-800 border border-surface-600 flex items-center justify-center shrink-0 mt-0.5">
+          <svg class="w-4 h-4 text-accent-blue animate-spin" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2C12 7.52285 16.4772 12 22 12C16.4772 12 12 16.4772 12 22C12 16.4772 7.52285 12 2 12C7.52285 12 12 7.52285 12 2Z"/>
+          </svg>
+        </div>
+        <div class="bg-surface-800/60 border border-surface-600/50 px-4 py-3.5 rounded-2xl rounded-tl-sm flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-accent-blue dot-1"></span>
+          <span class="w-2 h-2 rounded-full bg-accent-purple dot-2"></span>
+          <span class="w-2 h-2 rounded-full bg-rose-400 dot-3"></span>
+        </div>
+      `;
+
+      messagesList.appendChild(row);
+      scrollToBottom();
+      return row;
+    }
+
+    function appendAIMessage(markdownText, isError = false) {
+      const thinkingRow = document.getElementById('thinking-row');
+      if (thinkingRow) thinkingRow.remove();
+
+      const row = document.createElement('div');
+      row.className = 'flex items-start gap-3.5 group';
+
+      const avatar = document.createElement('div');
+      avatar.className = 'w-8 h-8 rounded-full bg-gradient-to-tr from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 mt-0.5';
+      avatar.innerHTML = `
+        <svg class="w-4 h-4 ${isError ? 'text-rose-400' : 'text-accent-blue'}" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C12 7.52285 16.4772 12 22 12C16.4772 12 12 16.4772 12 22C12 16.4772 7.52285 12 2 12C7.52285 12 12 7.52285 12 2Z"/>
+        </svg>
+      `;
+
+      const contentWrapper = document.createElement('div');
+      contentWrapper.className = 'flex-1 min-w-0';
+
+      if (isError) {
+        const errBox = document.createElement('div');
+        errBox.className = 'p-4 rounded-2xl bg-rose-950/40 border border-rose-500/30 text-rose-200 text-sm';
+        errBox.textContent = markdownText;
+        contentWrapper.appendChild(errBox);
+      } else {
+        const renderedContent = renderMarkdownSafely(markdownText);
+        contentWrapper.appendChild(renderedContent);
+
+        // Subtle copy-response action below AI message
+        const actionsRow = document.createElement('div');
+        actionsRow.className = 'mt-2 flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity';
+
+        const copyResponseBtn = document.createElement('button');
+        copyResponseBtn.type = 'button';
+        copyResponseBtn.title = 'Copy response';
+        copyResponseBtn.className = 'p-1.5 rounded-lg text-gray-400 hover:text-gray-200 hover:bg-surface-800 transition-colors flex items-center gap-1 text-xs';
+        copyResponseBtn.innerHTML = `
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          <span>Copy response</span>
+        `;
+        copyResponseBtn.addEventListener('click', () => copyTextToClipboard(markdownText));
+        actionsRow.appendChild(copyResponseBtn);
+        contentWrapper.appendChild(actionsRow);
+      }
+
+      row.appendChild(avatar);
+      row.appendChild(contentWrapper);
+      messagesList.appendChild(row);
+      scrollToBottom();
+    }
+
+    // =========================================================================
+    // GEMINI API CALL WITH EXPONENTIAL BACKOFF
+    // =========================================================================
+    async function callGeminiAPI(contents) {
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${runtimeApiKey}`;
+
+      const payload = {
+        contents: contents,
+        systemInstruction: {
+          parts: [{ text: SYSTEM_INSTRUCTION }]
+        }
+      };
+
+      const delays = [1000, 2000, 4000, 8000, 16000];
+      let lastError = null;
+
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
+        try {
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          const data = await response.json();
+
+          if (!response.ok) {
+            // Retry on rate limit (429) or transient server errors (5xx)
+            if ((response.status === 429 || response.status >= 500) && attempt < delays.length) {
+              await new Promise(res => setTimeout(res, delays[attempt]));
+              continue;
+            }
+            throw new Error(data.error?.message || `Request failed with status ${response.status}`);
+          }
+
+          const replyText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!replyText) {
+            throw new Error('Received an empty response from the model.');
+          }
+
+          return replyText;
+        } catch (err) {
+          lastError = err;
+          if (attempt < delays.length) {
+            await new Promise(res => setTimeout(res, delays[attempt]));
+          }
+        }
+      }
+
+      throw lastError || new Error('Failed to communicate with Gemini API.');
+    }
+
+    // =========================================================================
+    // INTERACTION HANDLERS
+    // =========================================================================
+    async function handleSendPrompt(rawText) {
+      const userPrompt = rawText.trim();
+      if (!userPrompt || isGenerating) return;
+
+      isGenerating = true;
+      promptInput.value = '';
+      adjustTextareaHeight();
+      setStatus('thinking');
+
+      // 1. Render user bubble & add to multi-turn history
+      appendUserMessage(userPrompt);
+      conversationHistory.push({
+        role: 'user',
+        parts: [{ text: userPrompt }]
+      });
+
+      // 2. Show animated thinking indicator
+      appendThinkingBubble();
+
+      try {
+        // 3. Call Gemini API with full conversation context
+        const aiReply = await callGeminiAPI(conversationHistory);
+
+        // 4. Save model turn to history & render Markdown bubble
+        conversationHistory.push({
+          role: 'model',
+          parts: [{ text: aiReply }]
+        });
+        appendAIMessage(aiReply, false);
+        setStatus('ready');
+      } catch (error) {
+        // Remove the failed user turn so history remains clean
+        conversationHistory.pop();
+        appendAIMessage(`Could not generate a response: ${error.message}`, true);
+        setStatus('error');
+      } finally {
+        isGenerating = false;
+        adjustTextareaHeight();
+        promptInput.focus();
+      }
+    }
+
+    // Form submit
+    chatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      handleSendPrompt(promptInput.value);
+    });
+
+    // Enter to send, Shift+Enter for newline
+    promptInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        if (!sendBtn.disabled) {
+          handleSendPrompt(promptInput.value);
+        }
+      }
+    });
+
+    promptInput.addEventListener('input', adjustTextareaHeight);
+
+    // Starter suggestion chips
+    document.querySelectorAll('.suggestion-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const prompt = chip.getAttribute('data-prompt');
+        if (prompt) {
+          handleSendPrompt(prompt);
+        }
+      });
+    });
+
+    // New Chat button resets state cleanly
+    newChatBtn.addEventListener('click', () => {
+      if (isGenerating) return;
+      conversationHistory = [];
+      messagesList.innerHTML = '';
+      messagesList.classList.add('hidden');
+      welcomeScreen.classList.remove('hidden');
+      setStatus('ready');
+      promptInput.value = '';
+      adjustTextareaHeight();
+      promptInput.focus();
+      showToast('Started a new chat');
+    });
+
+    // Optional API Key Modal controls
+    settingsBtn.addEventListener('click', () => {
+      customApiKeyInput.value = runtimeApiKey;
+      keyModal.classList.remove('hidden');
+      keyModal.classList.add('flex');
+      customApiKeyInput.focus();
+    });
+
+    closeModalBtn.addEventListener('click', () => {
+      keyModal.classList.add('hidden');
+      keyModal.classList.remove('flex');
+    });
+
+    saveKeyBtn.addEventListener('click', () => {
+      runtimeApiKey = customApiKeyInput.value.trim();
+      keyModal.classList.add('hidden');
+      keyModal.classList.remove('flex');
+      showToast(runtimeApiKey ? 'Custom API key applied' : 'Using default runtime key');
+    });
+
+    keyModal.addEventListener('click', (e) => {
+      if (e.target === keyModal) {
+        keyModal.classList.add('hidden');
+        keyModal.classList.remove('flex');
+      }
+    });
+
+    // Focus input on load
+    window.addEventListener('DOMContentLoaded', () => {
+      promptInput.focus();
     });
   </script>
 </body>
