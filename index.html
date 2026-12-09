@@ -101,7 +101,7 @@
     }) => {
       const keysPool = getApiKeysPool(apiKey);
       if (keysPool.length === 0) {
-        throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API واحد على الأقل (أو عدة مفاتيح مجانية) في الإعدادات لتشغيل الوكيل بلا حدود.');
+        throw new Error('⚠️ مفتاح Gemini غير مدخل. أدخل مفتاح Gemini في الإعدادات أو اختر محرك Nemotron 3 Ultra بمفتاح OpenRouter.');
       }
 
       const formattedHistory = history.map((m) => ({
@@ -211,7 +211,7 @@
     const callGeminiImage = async ({ prompt, aspectRatio = '1:1', apiKey = '' }) => {
       const keysPool = getApiKeysPool(apiKey);
       if (keysPool.length === 0) {
-        throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API في الإعدادات أولاً.');
+        throw new Error('⚠️ توليد الصور يتطلب مفتاح Google Gemini API في الإعدادات.');
       }
       let lastError = null;
       for (const activeKey of keysPool) {
@@ -574,6 +574,32 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
       const [showMemoryModal, setShowMemoryModal] = useState(false);
       const [newMemoryInput, setNewMemoryInput] = useState('');
 
+      // AI Engine Provider: 'auto' | 'gemini' | 'nemotron' (NVIDIA Nemotron 3 Ultra Free)
+      const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('nexus_ai_provider') || 'auto');
+      const [openRouterKey, setOpenRouterKey] = useState(() => localStorage.getItem('nexus_openrouter_key') || '');
+
+      // Auto-detect active provider when the user enters only one API key
+      const resolveEffectiveProvider = () => {
+        const hasGemini = getApiKeysPool(apiKey).length > 0;
+        const hasNemotron = Boolean(openRouterKey && openRouterKey.trim());
+
+        if (aiProvider === 'nemotron') {
+          if (!hasNemotron && hasGemini) return 'gemini';
+          return 'nemotron';
+        }
+        if (aiProvider === 'gemini') {
+          if (!hasGemini && hasNemotron) return 'nemotron';
+          return 'gemini';
+        }
+        // 'auto' mode: prioritize whichever single key is provided
+        if (hasNemotron && !hasGemini) return 'nemotron';
+        if (hasGemini && !hasNemotron) return 'gemini';
+        if (hasNemotron) return 'nemotron';
+        return 'gemini';
+      };
+
+      const effectiveProvider = resolveEffectiveProvider();
+
       // Cybersecurity & Personal Tutor Admin Mode (Code: admin)
       const [cyberUnlocked, setCyberUnlocked] = useState(() => localStorage.getItem('nexus_cyber_admin') === 'true');
       const [showCyberModal, setShowCyberModal] = useState(false);
@@ -703,6 +729,66 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
       useEffect(() => {
         localStorage.setItem('nexus_agent_memory', JSON.stringify(agentMemory));
       }, [agentMemory]);
+
+      useEffect(() => {
+        localStorage.setItem('nexus_ai_provider', aiProvider);
+      }, [aiProvider]);
+
+      useEffect(() => {
+        localStorage.setItem('nexus_openrouter_key', openRouterKey);
+      }, [openRouterKey]);
+
+      const callNemotron3UltraFree = async ({ prompt, history = [], systemInstruction = '' }) => {
+        const cleanOrKey = (openRouterKey || '').trim();
+        if (!cleanOrKey) {
+          throw new Error('⚠️ يرجى إدخال مفتاح OpenRouter الخاص بـ Nemotron 3 Ultra في الإعدادات.');
+        }
+
+        const messages = [
+          ...(systemInstruction ? [{ role: 'system', content: systemInstruction }] : []),
+          ...history.map((m) => ({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: m.content
+          })),
+          { role: 'user', content: prompt }
+        ];
+
+        const headers = {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${cleanOrKey}`,
+          'HTTP-Referer': window.location.origin || 'https://nexusai.local',
+          'X-Title': 'NexusAI Ultra Agent'
+        };
+
+        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+            messages
+          })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error?.message || `Nemotron 3 Ultra error (${res.status})`);
+        }
+        const reply = data?.choices?.[0]?.message?.content;
+        if (!reply) {
+          throw new Error('لم يتم إرجاع أي رد من Nemotron 3 Ultra.');
+        }
+        return reply;
+      };
+
+      const generateAgentText = async (params) => {
+        const activeEngine = resolveEffectiveProvider();
+        if (activeEngine === 'nemotron') {
+          const text = await callNemotron3UltraFree(params);
+          if (params.onStreamChunk) params.onStreamChunk(text);
+          return text;
+        }
+        return await callGeminiMultimodal(params);
+      };
 
       const activeChat = chats.find((c) => c.id === activeChatId) || null;
 
@@ -920,7 +1006,7 @@ Rules:
               ? `Update/improve the existing website based on: "${promptText}" (${refinedPrompt}).\n\nExisting HTML:\n${latestWebsiteInChat}`
               : `Build a complete, extraordinary website for: "${promptText}" (${refinedPrompt}).`;
 
-            const rawHtml = await callGeminiMultimodal({
+            const rawHtml = await generateAgentText({
               prompt: buildPrompt,
               attachment: currentAttachment,
               systemInstruction: websiteSystemPrompt,
@@ -951,7 +1037,7 @@ Rules:
     ]
   }
 }`;
-            const rawChart = await callGeminiMultimodal({
+            const rawChart = await generateAgentText({
               prompt: promptText,
               attachment: currentAttachment,
               systemInstruction: chartSystem,
@@ -977,7 +1063,7 @@ Rules:
     ]
   }
 }`;
-            const rawSlides = await callGeminiMultimodal({
+            const rawSlides = await generateAgentText({
               prompt: promptText,
               attachment: currentAttachment,
               systemInstruction: slidesSystem,
@@ -1005,7 +1091,7 @@ Rules:
     ]
   }
 }`;
-            const rawProj = await callGeminiMultimodal({
+            const rawProj = await generateAgentText({
               prompt: promptText,
               attachment: currentAttachment,
               systemInstruction: projSystem,
@@ -1043,7 +1129,7 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
                 : 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, analyze images/files, teach like a supportive professor, and give smart, structured, deeply helpful answers.'
             };
 
-            const finalText = await callGeminiMultimodal({
+            const finalText = await generateAgentText({
               prompt: promptText,
               history: currentMsgs.slice(0, -1).slice(-12),
               attachment: currentAttachment,
@@ -1313,12 +1399,12 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
                 <div className="flex items-center gap-2">
                   <span className="font-extrabold text-sm sm:text-base">NexusAI</span>
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-300 border border-cyan-500/30">
-                    رؤية حاسوبية • تشغيل مباشر • ذاكرة ذكية
+                    {effectiveProvider === 'nemotron' ? 'Nemotron 3 Ultra (Free)' : 'Gemini 3.5 Flash Lite'}
                   </span>
                 </div>
               </div>
 
-              {!apiKey && (
+              {getApiKeysPool(apiKey).length === 0 && !(openRouterKey && openRouterKey.trim()) && (
                 <button
                   onClick={() => setShowSettings(true)}
                   className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 transition"
@@ -1713,24 +1799,66 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
             <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs">
               <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${cardCls}`}>
                 <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-lg">إعداد مفتاح Google Gemini API</h3>
+                  <h3 className="font-bold text-lg">إعداد محركات الذكاء الاصطناعي و API</h3>
                   <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">✕</button>
                 </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-cyan-400">اختيار المحرك النشط:</label>
+                  <select
+                    value={aiProvider}
+                    onChange={(e) => {
+                      const nextMode = e.target.value;
+                      setAiProvider(nextMode);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white outline-none focus:border-cyan-500"
+                  >
+                    <option value="auto">تلقائي حسب المفتاح المدخل (Gemini أو Nemotron)</option>
+                    <option value="nemotron">NVIDIA Nemotron 3 Ultra (550B-A55B Free)</option>
+                    <option value="gemini">Google Gemini (3.5 Flash Lite / 3 Flash)</option>
+                  </select>
+                </div>
+
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  أدخل مفتاحاً مجانياً أو عدة مفاتيح مفصولة بفاصلة من{' '}
+                  يكفي إدخال مفتاح <strong>واحد فقط</strong> (إما مفتاح OpenRouter لـ Nemotron أو مفتاح Gemini من{' '}
                   <a href="https://aistudio.google.com" target="_blank" rel="noreferrer" className="text-cyan-400 underline">
                     Google AI Studio
-                  </a>{' '}
-                  للتبديل التلقائي والعمل بلا حدود (يُحفظ بأمان في متصفحك فقط).
+                  </a>
+                  ) وسيتعرف الوكيل عليه تلقائياً.
                 </p>
-                <textarea
-                  rows={2}
-                  dir="ltr"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="AIzaSyKey1, AIzaSyKey2..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white outline-none focus:border-cyan-500"
-                />
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-emerald-400">مفتاح OpenRouter لـ Nemotron 3 Ultra:</label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={openRouterKey}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setOpenRouterKey(val);
+                      if (val.trim()) setAiProvider('nemotron');
+                    }}
+                    placeholder="sk-or-v1-... (من openrouter.ai)"
+                    className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-cyan-400">مفتاح Google Gemini (اختياري إذا استعملت Nemotron):</label>
+                  <textarea
+                    rows={2}
+                    dir="ltr"
+                    value={apiKey}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setApiKey(val);
+                      if (val.trim() && !openRouterKey.trim()) setAiProvider('gemini');
+                    }}
+                    placeholder="AIzaSyKey1, AIzaSyKey2..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white outline-none focus:border-cyan-500"
+                  />
+                </div>
+
                 <button
                   onClick={() => setShowSettings(false)}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-bold text-sm"
