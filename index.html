@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="ar" dir="rtl" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NexusAI Studio — All-in-One AI SaaS Platform</title>
+  <title>NexusAI Ultra Agent — الوكيل الذكي المتكامل</title>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -12,33 +12,40 @@
       theme: {
         extend: {
           fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
+            sans: ['Cairo', 'Inter', 'system-ui', 'sans-serif'],
             mono: ['JetBrains Mono', 'Fira Code', 'monospace']
           }
         }
       }
     };
   </script>
-  <!-- React 18 & Babel Standalone (Zero-build browser execution) -->
+  <!-- React 18 & Babel Standalone -->
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap');
-    body { font-family: 'Inter', sans-serif; }
+    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap');
+    body { font-family: 'Cairo', 'Inter', sans-serif; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes pulseGlow {
+      0%, 100% { box-shadow: 0 0 20px rgba(6, 182, 212, 0.25); }
+      50% { box-shadow: 0 0 38px rgba(99, 102, 241, 0.55); }
+    }
+    .agent-glow { animation: pulseGlow 3s infinite ease-in-out; }
   </style>
 </head>
-<body class="bg-[#060913] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
+<body class="bg-[#050811] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
   <div id="root"></div>
 
   <script type="text/babel">
     const { useState, useEffect, useRef, useMemo } = React;
 
-    // Lightweight Lucide Icon wrapper for standalone HTML
+    // ========================================================================
+    // LUCIDE ICON WRAPPER
+    // ========================================================================
     const Icon = ({ name, className = "w-4 h-4" }) => {
       const spanRef = useRef(null);
       useEffect(() => {
@@ -55,27 +62,90 @@
     };
 
     // ========================================================================
-    // GEMINI API HELPERS & AUTONOMOUS AGENT ROUTER
+    // GEMINI 3.5 FLASH LITE & IMAGEN 3.1 MULTIMODAL ENGINE (WITH VISION + STREAMING)
     // ========================================================================
-    const callGeminiText = async ({ prompt, history = [], systemInstruction = '', apiKey = '', useSearch = false }) => {
+    const callGeminiMultimodal = async ({
+      prompt,
+      history = [],
+      attachment = null, // { base64, mimeType, textContent, name }
+      systemInstruction = '',
+      apiKey = '',
+      onStreamChunk = null
+    }) => {
       if (!apiKey.trim()) {
-        throw new Error('يرجى إدخال مفتاح Google Gemini API الخاص بك في الإعدادات (أعلى اليمين) لتفعيل الوكيل الذكي.');
+        throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API في الإعدادات (أسفل القائمة الجانبية) لتشغيل الوكيل الذكي.');
       }
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey.trim()}`;
-      const contents = [
-        ...history.map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }]
-        })),
-        { role: 'user', parts: [{ text: prompt }] }
-      ];
+
+      const formattedHistory = history.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      }));
+
+      const currentParts = [];
+      if (attachment) {
+        if (attachment.base64 && attachment.mimeType?.startsWith('image/')) {
+          currentParts.push({
+            inlineData: {
+              mimeType: attachment.mimeType,
+              data: attachment.base64
+            }
+          });
+        } else if (attachment.textContent) {
+          currentParts.push({
+            text: `[محتوى الملف المرفق: ${attachment.name}]\n${attachment.textContent}\n[نهاية الملف]\n\n`
+          });
+        }
+      }
+      currentParts.push({ text: prompt });
 
       const payload = {
-        contents,
-        ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
-        ...(useSearch ? { tools: [{ google_search: {} }] } : {})
+        contents: [...formattedHistory, { role: 'user', parts: currentParts }],
+        ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {})
       };
 
+      // Use Real-Time Streaming when onStreamChunk callback is provided
+      if (onStreamChunk) {
+        const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse&key=${apiKey.trim()}`;
+        const res = await fetch(streamUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error?.message || `API Error (${res.status})`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let fullText = '';
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (line.startsWith('data: ')) {
+              const jsonStr = line.slice(6).trim();
+              if (!jsonStr || jsonStr === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(jsonStr);
+                const chunk = parsed?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                if (chunk) {
+                  fullText += chunk;
+                  onStreamChunk(fullText);
+                }
+              } catch {}
+            }
+          }
+        }
+        return fullText;
+      }
+
+      // Standard Non-Streaming Call
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey.trim()}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -84,13 +154,13 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || `API Error (${res.status})`);
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error('لم يتم إرجاع أي رد من Gemini.');
+      if (!text) throw new Error('لم يتم إرجاع أي رد من النموذج.');
       return text;
     };
 
     const callGeminiImage = async ({ prompt, aspectRatio = '1:1', apiKey = '' }) => {
       if (!apiKey.trim()) {
-        throw new Error('يرجى إدخال مفتاح Google Gemini API في الإعدادات أولاً.');
+        throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API في الإعدادات أولاً.');
       }
       const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey.trim()}`;
       const res = await fetch(url, {
@@ -108,36 +178,46 @@
       if (!res.ok) throw new Error(data?.error?.message || `Image API Error (${res.status})`);
       const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
       if (!part?.inlineData?.data) {
-        throw new Error('تعذر توليد الصورة. تأكد من صلاحية مفتاح API أو جرب وصفاً مختلفاً.');
+        throw new Error('تعذر توليد الصورة. تأكد من صلاحية مفتاح API أو جرب وصفاً آخر.');
       }
       const mimeType = part.inlineData.mimeType || 'image/png';
       return `data:${mimeType};base64,${part.inlineData.data}`;
     };
 
-    // Autonomous Intent Classifier & Planner for the Unified AI Agent
-    const planAgentAction = async ({ userPrompt, history = [], hasExistingWebsite = false, apiKey = '' }) => {
-      const plannerInstruction = `You are the core routing brain of NexusAI, an elite all-in-one ChatGPT-style AI assistant.
-Analyze the user's message (which may be in Moroccan Darija, Arabic, French, or English) and decide which action to execute:
-1. "image" -> User wants to draw, generate, create, or design a picture, logo, photo, art, or illustration (e.g., "رسم ليا", "صاوب تصويرة", "generate image", "draw").
-2. "website" -> User wants to build, create, design, OR modify/improve an existing website, landing page, web app, or HTML page (e.g., "صاوب ليا موقع", "بناء موقع", "طور الموقع", "بدل اللون", "create a website", "landing page").
-3. "code" -> User wants programming code written, fixed, debugged, or explained in Python, JS, C++, Java, SQL, etc.
-4. "homework" -> User has a math, physics, chemistry, biology, or school homework problem to solve step-by-step.
-5. "translator" -> User explicitly asks to translate text between languages (Arabic, English, French, Spanish, etc.).
-6. "writer" -> User wants an article, essay, email, story, or summary written.
-7. "chat" -> General conversation, questions, brainstorming, or advice.
-Note: hasExistingWebsite = ${hasExistingWebsite}. If the user says "طورو", "بدل", "زيد فيه", "modify", "improve it" right after a website was generated, classify it as "website".
-
-Return ONLY valid JSON with no markdown fences:
+    // ========================================================================
+    // AUTONOMOUS AGENT BRAIN: INTENT ROUTING + MEMORY EXTRACTION
+    // ========================================================================
+    const planAutonomousAgent = async ({
+      userPrompt,
+      history = [],
+      hasExistingWebsite = false,
+      hasAttachment = false,
+      currentMemory = [],
+      apiKey = ''
+    }) => {
+      const plannerPrompt = `You are the autonomous orchestrator brain of NexusAI Ultra Agent.
+Analyze the user's request (in Moroccan Darija, Arabic, French, or English) and return ONLY valid JSON:
 {
-  "tool": "image" | "website" | "code" | "homework" | "translator" | "writer" | "chat",
-  "refinedPrompt": "Detailed architectural/visual prompt in English for image or website generation, or the clean task instruction",
-  "agentThought": "Short 1-sentence explanation in the user's language"
-}`;
+  "tool": "image" | "website" | "chart" | "code" | "homework" | "translator" | "writer" | "chat",
+  "refinedPrompt": "Clear, detailed English prompt or instruction for execution",
+  "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever (e.g., 'User is a web developer in Morocco' or 'User prefers Darija'), write a concise 1-sentence fact here; otherwise empty string ''"
+}
 
-      const raw = await callGeminiText({
+Routing Rules:
+- "image": User asks to draw, generate, or create an image/art/logo (e.g. "رسم ليا", "صاوب تصويرة", "generate image"). (Note: if user uploaded an image and wants to analyze/read/solve it, use "chat" or "homework", NOT "image").
+- "website": User wants to build, design, or modify/upgrade a website, landing page, or web app (e.g. "صاوب موقع", "بناء موقع", "طور الموقع", "بدل اللون"). hasExistingWebsite=${hasExistingWebsite}.
+- "chart": User asks for a chart, graph, statistics visualization, or comparison diagram (e.g. "رسم مبيان", "مخطط بياني", "chart", "graph").
+- "code": User asks for programming code, debugging, or scripts.
+- "homework": User asks to solve math, physics, chemistry, or school exercises (including uploaded homework photos).
+- "translator": User asks to translate text between languages.
+- "writer": User asks for an essay, article, email, CV, or story.
+- "chat": General conversation, vision analysis of uploaded files/images, brainstorming, or Q&A.
+hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)}.`;
+
+      const raw = await callGeminiMultimodal({
         prompt: userPrompt,
         history: history.slice(-6),
-        systemInstruction: plannerInstruction,
+        systemInstruction: plannerPrompt,
         apiKey
       });
 
@@ -145,14 +225,56 @@ Return ONLY valid JSON with no markdown fences:
         const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
         return JSON.parse(cleaned);
       } catch {
-        return { tool: 'chat', refinedPrompt: userPrompt, agentThought: '' };
+        return { tool: 'chat', refinedPrompt: userPrompt, newMemoryFact: '' };
       }
     };
 
     // ========================================================================
-    // MARKDOWN & CODE RENDERER
+    // INTERACTIVE CHART WIDGET (SVG DATA VISUALIZATION)
     // ========================================================================
-    const MarkdownView = ({ content, darkMode }) => {
+    const InteractiveChartCard = ({ chartData }) => {
+      if (!chartData || !Array.isArray(chartData.items)) return null;
+      const maxVal = Math.max(...chartData.items.map((i) => Number(i.value) || 0), 1);
+      const colors = ['from-cyan-500 to-blue-600', 'from-indigo-500 to-purple-600', 'from-emerald-500 to-teal-600', 'from-amber-500 to-orange-600', 'from-pink-500 to-rose-600'];
+
+      return (
+        <div className="p-4 sm:p-5 rounded-2xl bg-slate-950 border border-cyan-500/30 space-y-4 shadow-xl" dir="rtl">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+            <div>
+              <h4 className="font-bold text-sm sm:text-base text-cyan-300">{chartData.title || 'مبيان تحليلي تفاعلي'}</h4>
+              {chartData.subtitle && <p className="text-xs text-slate-400">{chartData.subtitle}</p>}
+            </div>
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-400">
+              بيانات حية
+            </span>
+          </div>
+          <div className="space-y-3">
+            {chartData.items.map((item, idx) => {
+              const pct = Math.min(100, Math.round(((Number(item.value) || 0) / maxVal) * 100));
+              return (
+                <div key={idx} className="space-y-1">
+                  <div className="flex justify-between text-xs font-semibold">
+                    <span className="text-slate-200">{item.label}</span>
+                    <span className="text-cyan-400 font-mono">{item.value} {chartData.unit || ''}</span>
+                  </div>
+                  <div className="w-full h-3 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+                    <div
+                      style={{ width: `${pct}%` }}
+                      className={`h-full rounded-full bg-gradient-to-l ${colors[idx % colors.length]} transition-all duration-700`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
+    // ========================================================================
+    // MARKDOWN & LIVE EXECUTABLE CODE SANDBOX RENDERER
+    // ========================================================================
+    const MarkdownView = ({ content, onRunSandbox }) => {
       const [copied, setCopied] = useState(null);
       const segments = useMemo(() => {
         if (!content) return [];
@@ -161,7 +283,7 @@ Return ONLY valid JSON with no markdown fences:
         let last = 0, match;
         while ((match = regex.exec(content)) !== null) {
           if (match.index > last) parts.push({ type: 'text', value: content.slice(last, match.index) });
-          parts.push({ type: 'code', lang: match[1] || 'code', value: match[2].trim() });
+          parts.push({ type: 'code', lang: (match[1] || 'code').toLowerCase(), value: match[2].trim() });
           last = regex.lastIndex;
         }
         if (last < content.length) parts.push({ type: 'text', value: content.slice(last) });
@@ -170,70 +292,72 @@ Return ONLY valid JSON with no markdown fences:
 
       return (
         <div className="space-y-3 text-sm leading-relaxed break-words">
-          {segments.map((seg, i) =>
-            seg.type === 'code' ? (
-              <div key={i} className="rounded-xl overflow-hidden border border-slate-700 bg-[#090d16]">
-                <div className="flex items-center justify-between px-4 py-2 bg-slate-800/90 text-xs text-slate-300">
-                  <span className="font-mono uppercase text-cyan-400 font-semibold">{seg.lang}</span>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(seg.value);
-                      setCopied(i);
-                      setTimeout(() => setCopied(null), 2000);
-                    }}
-                    className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs"
-                  >
-                    {copied === i ? 'Copied!' : 'Copy'}
-                  </button>
+          {segments.map((seg, i) => {
+            if (seg.type === 'code') {
+              const isRunnable = ['html', 'javascript', 'js', 'svg', 'css'].includes(seg.lang);
+              return (
+                <div key={i} className="rounded-xl overflow-hidden border border-slate-700/90 bg-[#070b14] my-2" dir="ltr">
+                  <div className="flex items-center justify-between px-3.5 py-2 bg-slate-800/90 text-xs text-slate-300">
+                    <span className="font-mono uppercase text-cyan-400 font-bold">{seg.lang}</span>
+                    <div className="flex items-center gap-2">
+                      {isRunnable && onRunSandbox && (
+                        <button
+                          onClick={() => onRunSandbox(seg.lang, seg.value)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 transition"
+                        >
+                          <span>▶ تشغيل الكود</span>
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(seg.value);
+                          setCopied(i);
+                          setTimeout(() => setCopied(null), 2000);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs"
+                      >
+                        {copied === i ? '✓ تم النسخ' : 'نسخ'}
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="p-4 overflow-x-auto text-xs font-mono text-slate-100 leading-relaxed">
+                    <code>{seg.value}</code>
+                  </pre>
                 </div>
-                <pre className="p-4 overflow-x-auto text-xs font-mono text-slate-100">
-                  <code>{seg.value}</code>
-                </pre>
-              </div>
-            ) : (
-              <div key={i} className="whitespace-pre-wrap">{seg.value}</div>
-            )
-          )}
+              );
+            }
+            return <div key={i} className="whitespace-pre-wrap">{seg.value}</div>;
+          })}
         </div>
       );
     };
 
     // ========================================================================
-    // TOOLS CONFIG
-    // ========================================================================
-    const TOOLS = [
-      { id: 'agent', name: 'Unified AI Agent', ar: 'الوكيل الذكي الموحد', icon: 'bot', color: 'from-cyan-500 to-indigo-600', desc: 'One smart AI that builds websites, generates images, codes, solves homework & translates automatically' },
-      { id: 'dashboard', name: 'Tools Hub', ar: 'جميع الأدوات', icon: 'layout-dashboard', color: 'from-blue-500 to-cyan-600', desc: 'All-in-one AI command center & manual studios' },
-      { id: 'website', name: 'Website Gen', ar: 'منشئ المواقع', icon: 'globe', color: 'from-emerald-500 to-teal-600', desc: 'Generate HTML/CSS/JS websites with live preview' },
-      { id: 'image', name: 'Image Gen', ar: 'مولد الصور', icon: 'image', color: 'from-pink-500 to-rose-600', desc: 'Create AI art in multiple styles & aspect ratios' },
-      { id: 'code', name: 'Coding AI', ar: 'مساعد البرمجة', icon: 'code-2', color: 'from-amber-500 to-orange-600', desc: 'Write, debug, explain & optimize code' },
-      { id: 'homework', name: 'Homework AI', ar: 'مساعد الواجبات', icon: 'graduation-cap', color: 'from-violet-500 to-fuchsia-600', desc: 'Step-by-step math, physics & science solver' },
-      { id: 'translator', name: 'Translator', ar: 'المترجم الفوري', icon: 'languages', color: 'from-sky-500 to-cyan-600', desc: 'Arabic, English, French & Spanish with audio' },
-      { id: 'voice', name: 'Voice AI', ar: 'المساعد الصوتي', icon: 'mic', color: 'from-red-500 to-pink-600', desc: 'Hands-free voice conversation with speech output' },
-      { id: 'writer', name: 'Writing AI', ar: 'مساعد الكتابة', icon: 'pen-tool', color: 'from-teal-500 to-emerald-600', desc: 'Articles, essays, stories, emails & summaries' },
-      { id: 'history', name: 'Chat History', ar: 'سجل المحادثات', icon: 'layers', color: 'from-slate-500 to-zinc-700', desc: 'Manage, rename, and resume saved chats' }
-    ];
-
-    // ========================================================================
-    // MAIN STANDALONE APP
-    // ========================================================================
-    // MAIN STANDALONE APP (PURE UNIFIED CHATGPT-STYLE NEXUSAI INTERFACE)
+    // MAIN NEXUSAI ULTRA AGENT APPLICATION
     // ========================================================================
     function App() {
       const [darkMode, setDarkMode] = useState(true);
       const [apiKey, setApiKey] = useState(() => localStorage.getItem('nexus_gemini_key') || '');
       const [showSettings, setShowSettings] = useState(false);
+      const [showMemoryModal, setShowMemoryModal] = useState(false);
 
-      // Local Persistent User Account
+      // Persistent Long-Term Agent Memory
+      const [agentMemory, setAgentMemory] = useState(() => {
+        const saved = localStorage.getItem('nexus_agent_memory');
+        return saved ? JSON.parse(saved) : [];
+      });
+      const [newMemoryInput, setNewMemoryInput] = useState('');
+
+      // User Account
       const [user, setUser] = useState(() => {
         const saved = localStorage.getItem('nexus_user');
-        return saved ? JSON.parse(saved) : { name: 'Nexus User', email: 'user@nexusai.app', loggedIn: false };
+        return saved ? JSON.parse(saved) : { name: 'مستخدم NexusAI', email: 'user@nexusai.app', loggedIn: false };
       });
       const [showAuth, setShowAuth] = useState(false);
       const [authName, setAuthName] = useState('');
       const [authEmail, setAuthEmail] = useState('');
 
-      // Local Persistent Chat History
+      // Persistent Chat Threads
       const [chats, setChats] = useState(() => {
         const saved = localStorage.getItem('nexus_chats');
         return saved ? JSON.parse(saved) : [];
@@ -243,8 +367,15 @@ Return ONLY valid JSON with no markdown fences:
       const [chatLoading, setChatLoading] = useState(false);
       const [agentStatus, setAgentStatus] = useState('');
       const [chatError, setChatError] = useState('');
+
+      // Multimodal Attachment State (Images, Code, Text, CSV)
+      const [attachment, setAttachment] = useState(null);
+      const fileInputRef = useRef(null);
+
+      // Voice, Website Preview & Live Code Sandbox Modals
       const [agentListening, setAgentListening] = useState(false);
-      const [previewModalData, setPreviewModalData] = useState(null); // { html: string, tab: 'preview' | 'code' }
+      const [previewModalData, setPreviewModalData] = useState(null); // { html, tab }
+      const [sandboxModalHtml, setSandboxModalHtml] = useState(null);
       const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
       const messagesEndRef = useRef(null);
 
@@ -260,13 +391,17 @@ Return ONLY valid JSON with no markdown fences:
         localStorage.setItem('nexus_gemini_key', apiKey);
       }, [apiKey]);
 
+      useEffect(() => {
+        localStorage.setItem('nexus_agent_memory', JSON.stringify(agentMemory));
+      }, [agentMemory]);
+
       const activeChat = chats.find((c) => c.id === activeChatId) || null;
 
       useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, [activeChat?.messages, chatLoading]);
 
-      // Find the latest generated website in the current thread for iterative improvements
+      // Latest website in current thread for iterative edits
       const latestWebsiteInChat = useMemo(() => {
         if (!activeChat?.messages) return null;
         for (let i = activeChat.messages.length - 1; i >= 0; i--) {
@@ -275,25 +410,117 @@ Return ONLY valid JSON with no markdown fences:
         return null;
       }, [activeChat]);
 
+      // Handle File / Image Upload
+      const handleFileUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        if (file.type.startsWith('image/')) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const dataUrl = reader.result;
+            const base64 = dataUrl.split(',')[1];
+            setAttachment({
+              name: file.name,
+              mimeType: file.type,
+              base64,
+              previewUrl: dataUrl
+            });
+          };
+          reader.readAsDataURL(file);
+        } else {
+          const reader = new FileReader();
+          reader.onload = () => {
+            setAttachment({
+              name: file.name,
+              mimeType: file.type || 'text/plain',
+              textContent: String(reader.result).slice(0, 25000)
+            });
+          };
+          reader.readAsText(file);
+        }
+        e.target.value = '';
+      };
+
+      // Run Code Snippet inside Live Browser Sandbox
+      const handleRunSandbox = (lang, code) => {
+        let htmlDoc = '';
+        if (lang === 'html' || lang === 'svg') {
+          htmlDoc = code.includes('<html') ? code : `<!DOCTYPE html><html><head><script src="https://cdn.tailwindcss.com"><\/script></head><body class="p-6 bg-slate-950 text-white">${code}</body></html>`;
+        } else if (lang === 'css') {
+          htmlDoc = `<!DOCTYPE html><html><head><style>${code}</style></head><body><h1>CSS Preview</h1><p>Styled element preview</p></body></html>`;
+        } else {
+          // JavaScript live console & DOM sandbox
+          htmlDoc = `<!DOCTYPE html><html><head><script src="https://cdn.tailwindcss.com"><\/script></head>
+          <body class="bg-slate-950 text-emerald-300 font-mono p-5 text-sm">
+            <div class="text-xs text-slate-400 border-b border-slate-800 pb-2 mb-3">NexusAI Live JS Console Output:</div>
+            <pre id="out" class="whitespace-pre-wrap"></pre>
+            <script>
+              const out = document.getElementById('out');
+              const origLog = console.log;
+              console.log = (...args) => {
+                out.textContent += args.map(a => typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(' ') + '\\n';
+                origLog(...args);
+              };
+              try {
+                ${code}
+              } catch (err) {
+                out.innerHTML += '<span style="color:#f43f5e">Error: ' + err.message + '</span>';
+              }
+            <\/script>
+          </body></html>`;
+        }
+        setSandboxModalHtml(htmlDoc);
+      };
+
+      // Export Conversation to Printable PDF / Word Document
+      const exportMessageAsDoc = (msg) => {
+        const win = window.open('', '_blank');
+        if (!win) return;
+        win.document.write(`
+          <html dir="rtl" lang="ar">
+          <head><title>NexusAI Document Export</title>
+          <style>body{font-family:sans-serif;padding:40px;line-height:1.8;max-width:800px;margin:auto;color:#111}h1{color:#0284c7;border-bottom:2px solid #e2e8f0;padding-bottom:10px}pre{background:#f1f5f9;padding:15px;border-radius:8px;overflow-x:auto;direction:ltr}</style>
+          </head>
+          <body>
+            <h1>مستند مولد بواسطة NexusAI Ultra Agent</h1>
+            <div>${msg.content.replace(/\n/g, '<br/>')}</div>
+            <script>window.print();<\/script>
+          </body></html>
+        `);
+        win.document.close();
+      };
+
       // ======================================================================
-      // UNIFIED AUTONOMOUS AI ENGINE (CHATGPT-STYLE SINGLE INTERFACE)
+      // MAIN AUTONOMOUS EXECUTION LOOP
       // ======================================================================
       const sendChat = async (overrideText) => {
         const text = (overrideText ?? chatInput).trim();
-        if (!text || chatLoading) return;
+        if ((!text && !attachment) || chatLoading) return;
+
+        const currentAttachment = attachment;
+        const promptText = text || `حلل هذا الملف المرفق (${currentAttachment.name}) واشرحه بالتفصيل.`;
+
         setChatInput('');
+        setAttachment(null);
         setChatError('');
         setChatLoading(true);
-        setAgentStatus('NexusAI يفكر في طلبك...');
+        setAgentStatus('🧠 NexusAI يحلل طلبك ويخطط للتنفيذ...');
 
         let id = activeChatId;
         let currentMsgs = activeChat ? [...activeChat.messages] : [];
-        const userMsg = { id: Date.now() + 'u', role: 'user', content: text };
+        const userMsg = {
+          id: Date.now() + 'u',
+          role: 'user',
+          content: promptText,
+          attachmentPreview: currentAttachment?.previewUrl || null,
+          attachmentName: currentAttachment?.name || null
+        };
         currentMsgs.push(userMsg);
 
         if (!id) {
           id = 'chat_' + Date.now();
-          const newChat = { id, title: text.slice(0, 42), messages: currentMsgs };
+          const newChat = { id, title: promptText.slice(0, 42), messages: currentMsgs };
           setChats((prev) => [newChat, ...prev]);
           setActiveChatId(id);
         } else {
@@ -301,25 +528,39 @@ Return ONLY valid JSON with no markdown fences:
         }
 
         try {
-          const plan = await planAgentAction({
-            userPrompt: text,
+          const plan = await planAutonomousAgent({
+            userPrompt: promptText,
             history: currentMsgs.slice(0, -1),
             hasExistingWebsite: Boolean(latestWebsiteInChat),
+            hasAttachment: Boolean(currentAttachment),
+            currentMemory: agentMemory,
             apiKey
           });
 
-          const selectedTool = plan.tool || 'chat';
-          const refinedPrompt = plan.refinedPrompt || text;
+          // Automatically save new memory fact if discovered
+          if (plan.newMemoryFact && plan.newMemoryFact.trim().length > 3) {
+            setAgentMemory((prev) => {
+              if (prev.includes(plan.newMemoryFact.trim())) return prev;
+              return [...prev, plan.newMemoryFact.trim()];
+            });
+          }
 
+          const selectedTool = plan.tool || 'chat';
+          const refinedPrompt = plan.refinedPrompt || promptText;
+          const memoryContext = agentMemory.length
+            ? `\n\n[ذاكرة الوكيل الدائمة عن المستخدم - التزم بها دائماً]:\n- ${agentMemory.join('\n- ')}`
+            : '';
+
+          const botMsgId = Date.now() + 'a';
           let botMsg = {
-            id: Date.now() + 'a',
+            id: botMsgId,
             role: 'assistant',
             toolUsed: selectedTool,
             content: ''
           };
 
           if (selectedTool === 'image') {
-            setAgentStatus('🎨 جاري تصميم وتوليد الصورة بدقة عالية...');
+            setAgentStatus('🎨 جاري توليد الصورة الفنية بدقة 8K...');
             const imageUrl = await callGeminiImage({
               prompt: `${refinedPrompt}, ultra high resolution, masterpiece, cinematic lighting, highly detailed`,
               aspectRatio: '1:1',
@@ -327,27 +568,24 @@ Return ONLY valid JSON with no markdown fences:
             });
             botMsg.content = `تفضل، ها هي الصورة اللي طلبتي:`;
             botMsg.imageUrl = imageUrl;
+            setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
           } else if (selectedTool === 'website') {
-            setAgentStatus('🌐 جاري هندسة وتطوير الموقع الكامل باحترافية عالية...');
-            const websiteSystemPrompt = `You are a Principal Full-Stack Web Architect & Award-Winning UI/UX Designer (Awwwards / Stripe / Apple caliber).
-Build a complete, ultra-modern, visually stunning, interactive single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"><\/script>), Google Fonts ('Inter' & 'Cairo' for Arabic support), and rich vanilla JavaScript.
-
-CRITICAL QUALITY STANDARDS:
-1. NEVER build a basic, empty, or ugly page. Every section must look like a $10,000 agency product:
-   - Sticky glassmorphism navigation bar with mobile menu toggle & CTA button.
-   - High-impact Hero section with gradient accents, clear typography, primary/secondary buttons, and interactive visual cards or stats.
-   - Rich, realistic content tailored to the user's language (if the user asked in Arabic/Darija, write crisp, natural Arabic UI copy with dir="rtl" and Cairo font; if English/French, match their language).
-   - Multiple complete sections: Features/Services Grid, Interactive Showcase/Filterable Gallery or Pricing Toggle (Monthly/Yearly), Testimonials, Interactive Contact/Booking Form with real JS validation & confirmation toast, and a structured Footer.
-   - Smooth CSS animations, hover transitions, glass cards, and clean SVG icons (inline SVG only, NO broken external image URLs—use rich CSS gradients, SVG illustrations, or https://images.unsplash.com/photo-1550745165-9bc0b252726f?auto=format&fit=crop&w=1200&q=80 style reliable visuals).
-2. If existing HTML is provided below, upgrade and modify it seamlessly according to the user's new request while keeping all interactive features working.
-3. Output ONLY raw, valid HTML starting with <!DOCTYPE html> and ending with </html>. NO markdown backticks.`;
+            setAgentStatus('🌐 جاري هندسة وتطوير الموقع الكامل باحترافية...');
+            const websiteSystemPrompt = `You are a Principal Full-Stack Web Architect & Award-Winning UI/UX Designer.
+Build a complete, ultra-modern, visually stunning, interactive single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"><\/script>), Google Fonts ('Cairo' & 'Inter'), and rich vanilla JavaScript.
+Rules:
+1. Build a rich, agency-grade website: sticky glassmorphism navbar, high-impact hero with gradient accents, interactive features/services grid, interactive pricing/gallery filter, testimonials, working contact/booking form with JS toast confirmation, and footer.
+2. Match the user's language (if Arabic/Darija, use dir="rtl" and Cairo font with natural, persuasive Arabic copy).
+3. If existing HTML is provided, upgrade and modify it seamlessly according to the user's request.
+4. Output ONLY raw valid HTML starting with <!DOCTYPE html> and ending with </html>. NO markdown fences.`;
 
             const buildPrompt = latestWebsiteInChat
-              ? `User request to update/improve the existing website: "${text}" (${refinedPrompt}).\n\nExisting Website HTML to upgrade:\n${latestWebsiteInChat}`
-              : `Build an extraordinary, complete, interactive website for: "${text}" (${refinedPrompt}).`;
+              ? `Update/improve the existing website based on: "${promptText}" (${refinedPrompt}).\n\nExisting HTML:\n${latestWebsiteInChat}`
+              : `Build a complete, extraordinary website for: "${promptText}" (${refinedPrompt}).`;
 
-            const rawHtml = await callGeminiText({
+            const rawHtml = await callGeminiMultimodal({
               prompt: buildPrompt,
+              attachment: currentAttachment,
               systemInstruction: websiteSystemPrompt,
               apiKey
             });
@@ -358,52 +596,81 @@ CRITICAL QUALITY STANDARDS:
               .replace(/```\s*$/i, '')
               .trim();
 
-            botMsg.content = `تم تطوير وبناء الموقع بالكامل بتصميم عصري متجاوب وتفاعلي. يمكنك معاينته مباشرة أدناه، أو طلب أي تعديل عليه (مثلاً: *"بدل الألوان"* أو *"زيد قسم الأسعار"*).`;
+            botMsg.content = `تم تصميم وبناء الموقع بالكامل! يمكنك تجربته مباشرة فالمعاينة الحية، أو تكبيره، أو تعديل الكود، أو طلب أي تغيير عليه هنا.`;
             botMsg.websiteHtml = cleanHtml;
-          } else if (selectedTool === 'code') {
-            setAgentStatus('💻 جاري كتابة الكود البرمجي مع الشرح...');
-            botMsg.content = await callGeminiText({
-              prompt: text,
-              history: currentMsgs.slice(0, -1).slice(-8),
-              systemInstruction: 'You are an expert software engineer. Write clean, well-structured, production-ready code with clear explanations in the user’s language.',
+            setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
+          } else if (selectedTool === 'chart') {
+            setAgentStatus('📊 جاري تحليل البيانات وبناء المبيان التفاعلي...');
+            const chartSystem = `You are a data analyst. Extract or estimate realistic comparative metrics for the user's request and return ONLY valid JSON with no markdown:
+{
+  "summary": "Brief 2-sentence insight in the user's language",
+  "chart": {
+    "title": "Chart Title in user's language",
+    "subtitle": "Subtitle",
+    "unit": "unit symbol or text",
+    "items": [
+      { "label": "Item 1", "value": 85 },
+      { "label": "Item 2", "value": 64 }
+    ]
+  }
+}`;
+            const rawChart = await callGeminiMultimodal({
+              prompt: promptText,
+              attachment: currentAttachment,
+              systemInstruction: chartSystem,
               apiKey
             });
-          } else if (selectedTool === 'homework') {
-            setAgentStatus('🎓 جاري حل التمرين خطوة بخطوة...');
-            botMsg.content = await callGeminiText({
-              prompt: text,
-              history: currentMsgs.slice(0, -1).slice(-8),
-              systemInstruction: 'You are an expert academic tutor. Solve the problem step by step with clear formulas and final verified answer in the user’s language.',
-              apiKey
-            });
-          } else if (selectedTool === 'translator') {
-            setAgentStatus('🌍 جاري الترجمة بدقة...');
-            botMsg.content = await callGeminiText({
-              prompt: text,
-              systemInstruction: 'You are a native-level multilingual translator (Arabic, Moroccan Darija, English, French, Spanish). Translate accurately and naturally.',
-              apiKey
-            });
-          } else if (selectedTool === 'writer') {
-            setAgentStatus('✍️ جاري صياغة المحتوى...');
-            botMsg.content = await callGeminiText({
-              prompt: text,
-              history: currentMsgs.slice(0, -1).slice(-8),
-              systemInstruction: 'You are a professional writer and editor. Write polished, engaging content matching the user’s requested format and language.',
-              apiKey
-            });
+            try {
+              const parsed = JSON.parse(rawChart.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim());
+              botMsg.content = parsed.summary || 'تفضل، ها هو التحليل البياني:';
+              botMsg.chartData = parsed.chart;
+            } catch {
+              botMsg.content = rawChart;
+            }
+            setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
           } else {
-            setAgentStatus('💬 NexusAI يكتب الرد...');
-            botMsg.content = await callGeminiText({
-              prompt: text,
-              history: currentMsgs.slice(0, -1).slice(-12),
-              systemInstruction: 'You are NexusAI, an intelligent, friendly, all-in-one AI assistant like ChatGPT. Understand Moroccan Darija, Arabic, French, and English fluently. Give clear, smart, well-structured answers.',
-              apiKey
-            });
-          }
+            // Real-Time Streaming for Chat, Vision, Code, Homework, Translator & Writer
+            setAgentStatus('⚡ NexusAI يكتب الرد مباشرة...');
+            setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
 
-          setChats((prev) =>
-            prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c))
-          );
+            const roleInstructions = {
+              code: 'You are a Principal Software Engineer. Write clean, production-ready code with clear explanations in the user’s language. Wrap code in ```language blocks.',
+              homework: 'You are an expert academic tutor. Solve the exercise step-by-step with clear formulas and final verified answer in the user’s language.',
+              translator: 'You are a native-level multilingual translator (Arabic, Darija, English, French, Spanish). Translate accurately and naturally.',
+              writer: 'You are an award-winning writer and editor. Craft polished, structured content matching the requested format.',
+              chat: 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, analyze images/files accurately, and give smart, structured, deeply helpful answers.'
+            };
+
+            const finalText = await callGeminiMultimodal({
+              prompt: promptText,
+              history: currentMsgs.slice(0, -1).slice(-12),
+              attachment: currentAttachment,
+              systemInstruction: (roleInstructions[selectedTool] || roleInstructions.chat) + memoryContext,
+              apiKey,
+              onStreamChunk: (partialText) => {
+                setChats((prev) =>
+                  prev.map((c) =>
+                    c.id === id
+                      ? {
+                          ...c,
+                          messages: [...currentMsgs, { ...botMsg, content: partialText }]
+                        }
+                      : c
+                  )
+                );
+              }
+            });
+
+            if (!finalText) {
+              setChats((prev) =>
+                prev.map((c) =>
+                  c.id === id
+                    ? { ...c, messages: [...currentMsgs, { ...botMsg, content: 'تم التنفيذ.' }] }
+                    : c
+                )
+              );
+            }
+          }
         } catch (err) {
           setChatError(err.message);
         } finally {
@@ -441,39 +708,39 @@ CRITICAL QUALITY STANDARDS:
       };
 
       const cardCls = darkMode
-        ? 'bg-[#0b101d] border-slate-800/80 text-slate-100'
+        ? 'bg-[#0a0f1d] border-slate-800/80 text-slate-100'
         : 'bg-white border-slate-200 text-slate-900 shadow-sm';
 
       return (
-        <div className={`h-screen flex overflow-hidden ${darkMode ? 'bg-[#060913] text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-          {/* Mobile Sidebar Backdrop */}
+        <div className={`h-screen flex overflow-hidden ${darkMode ? 'bg-[#050811] text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+          {/* Mobile Backdrop */}
           {sidebarMobileOpen && (
             <div
               onClick={() => setSidebarMobileOpen(false)}
-              className="fixed inset-0 bg-black/60 z-30 md:hidden backdrop-blur-xs"
+              className="fixed inset-0 bg-black/65 z-30 md:hidden backdrop-blur-xs"
             />
           )}
 
           {/* ============================================================== */}
-          {/* CLEAN CHATGPT-STYLE SIDEBAR (ONLY CHATS, ACCOUNT & SETTINGS)   */}
+          {/* SIDEBAR (CHATS, PERSISTENT MEMORY, ACCOUNT & API KEY)          */}
           {/* ============================================================== */}
           <aside
-            className={`fixed md:static inset-y-0 left-0 z-40 w-72 border-r flex flex-col transition-transform duration-300 ${cardCls} ${
-              sidebarMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+            className={`fixed md:static inset-y-0 right-0 z-40 w-72 border-l flex flex-col transition-transform duration-300 ${cardCls} ${
+              sidebarMobileOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'
             }`}
           >
             {/* Brand & New Chat */}
             <div className="p-4 border-b border-slate-800/70 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-cyan-500/20">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-cyan-500/25">
                     <Icon name="sparkles" className="w-5 h-5" />
                   </div>
                   <div>
-                    <div className="font-extrabold text-lg leading-none tracking-tight">
+                    <div className="font-black text-lg leading-none tracking-tight">
                       Nexus<span className="text-cyan-400">AI</span>
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">All-in-One Intelligent AI</div>
+                    <div className="text-[10px] text-cyan-400/80 font-bold mt-0.5">Ultra Autonomous Agent</div>
                   </div>
                 </div>
                 <button
@@ -492,18 +759,18 @@ CRITICAL QUALITY STANDARDS:
                 className="w-full py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition"
               >
                 <Icon name="plus" className="w-4 h-4" />
-                <span>محادثة جديدة / New Chat</span>
+                <span>محادثة جديدة</span>
               </button>
             </div>
 
-            {/* Saved Conversations List */}
+            {/* Saved Conversations */}
             <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase px-2 mb-2">
-                المحادثات السابقة ({chats.length})
+              <div className="text-[11px] font-bold text-slate-400 px-2 mb-2 flex items-center justify-between">
+                <span>سجل المحادثات ({chats.length})</span>
               </div>
               {chats.length === 0 ? (
                 <div className="text-xs text-slate-500 text-center py-8">
-                  لا توجد محادثات محفوظة بعد
+                  لا توجد محادثات بعد
                 </div>
               ) : (
                 chats.map((c) => (
@@ -515,7 +782,7 @@ CRITICAL QUALITY STANDARDS:
                     }}
                     className={`group flex items-center justify-between px-3 py-2.5 rounded-xl text-xs cursor-pointer transition ${
                       activeChatId === c.id
-                        ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold'
+                        ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold'
                         : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
                     }`}
                   >
@@ -533,7 +800,6 @@ CRITICAL QUALITY STANDARDS:
                           }
                         }}
                         className="text-slate-400 hover:text-cyan-400"
-                        title="تغيير الاسم"
                       >
                         ✎
                       </button>
@@ -544,7 +810,6 @@ CRITICAL QUALITY STANDARDS:
                           if (activeChatId === c.id) setActiveChatId(null);
                         }}
                         className="text-slate-400 hover:text-rose-400"
-                        title="حذف"
                       >
                         ✕
                       </button>
@@ -554,11 +819,22 @@ CRITICAL QUALITY STANDARDS:
               )}
             </div>
 
-            {/* Bottom Account, Theme & API Key Controls */}
+            {/* Bottom Controls: Agent Memory, API Key, Account & Theme */}
             <div className="p-3 border-t border-slate-800/70 space-y-2">
               <button
+                onClick={() => setShowMemoryModal(true)}
+                className="w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-between bg-indigo-500/10 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/20 transition"
+              >
+                <span className="flex items-center gap-2">
+                  <Icon name="brain" className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>ذاكرة الوكيل ({agentMemory.length})</span>
+                </span>
+                <span className="text-[10px] bg-indigo-500/20 px-1.5 py-0.5 rounded">ذكية</span>
+              </button>
+
+              <button
                 onClick={() => setShowSettings(true)}
-                className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
+                className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
                   apiKey
                     ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                     : 'bg-amber-500/15 text-amber-300 border-amber-500/40 animate-pulse'
@@ -566,7 +842,7 @@ CRITICAL QUALITY STANDARDS:
               >
                 <span className="flex items-center gap-2">
                   <Icon name="key" className="w-3.5 h-3.5" />
-                  <span>{apiKey ? 'مفتاح Gemini مفعل' : 'أدخل مفتاح API هنا'}</span>
+                  <span>{apiKey ? 'مفتاح API مفعل' : 'أدخل مفتاح API'}</span>
                 </span>
                 <span>⚙️</span>
               </button>
@@ -582,7 +858,7 @@ CRITICAL QUALITY STANDARDS:
                 <button
                   onClick={() => setDarkMode(!darkMode)}
                   className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-amber-400"
-                  title="تغيير الوضع الليلي/النهاري"
+                  title="الوضع الليلي / النهاري"
                 >
                   <Icon name={darkMode ? 'sun' : 'moon'} className="w-4 h-4" />
                 </button>
@@ -591,11 +867,11 @@ CRITICAL QUALITY STANDARDS:
           </aside>
 
           {/* ============================================================== */}
-          {/* MAIN UNIFIED NEXUSAI CONVERSATION CANVAS                       */}
+          {/* MAIN UNIFIED CONVERSATION WORKSPACE                            */}
           {/* ============================================================== */}
           <div className="flex-1 flex flex-col min-w-0 h-full">
-            {/* Minimal Top Bar */}
-            <header className={`px-4 py-3 border-b flex items-center justify-between ${darkMode ? 'bg-[#090e1a]/90 border-slate-800/70' : 'bg-white border-slate-200'}`}>
+            {/* Top Header */}
+            <header className={`px-4 py-3 border-b flex items-center justify-between ${darkMode ? 'bg-[#080d19]/90 border-slate-800/70' : 'bg-white border-slate-200'}`}>
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => setSidebarMobileOpen(true)}
@@ -604,9 +880,9 @@ CRITICAL QUALITY STANDARDS:
                   <Icon name="menu" className="w-4 h-4" />
                 </button>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-sm sm:text-base">NexusAI</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
-                    3.5 Flash
+                  <span className="font-extrabold text-sm sm:text-base">NexusAI</span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-300 border border-cyan-500/30">
+                    Vision • Live Sandbox • Memory
                   </span>
                 </div>
               </div>
@@ -626,24 +902,24 @@ CRITICAL QUALITY STANDARDS:
               <div className="max-w-3xl mx-auto space-y-6">
                 {(!activeChat || activeChat.messages.length === 0) && (
                   <div className="min-h-[62vh] flex flex-col items-center justify-center text-center space-y-6">
-                    <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-2xl shadow-cyan-500/25">
+                    <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white agent-glow">
                       <Icon name="sparkles" className="w-8 h-8" />
                     </div>
                     <div className="space-y-2 max-w-xl">
-                      <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight">
-                        كيفاش نقدر نعاونك اليوم؟
+                      <h1 className="text-2xl sm:text-4xl font-black tracking-tight">
+                        أنا <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400">NexusAI</span>، وكيلك الذكي
                       </h1>
                       <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                        تحدث مع <strong className="text-cyan-400">NexusAI</strong> بشكل طبيعي بحال ChatGPT: اطلب بناء موقع ويب احترافي، رسم صورة، كتابة كود، حل تمرين، أو ترجمة — كلشي فهاد البلاصة.
+                        صيفط ليا صورة تمرين نحلو، ولا قول ليا نبني ليك موقع كامل، ولا نرسم ليك صورة 8K، ولا نكتب ونشغل ليك كود مباشر، ولا ندير ليك مبيان تحليلي — كلشي فهاد البلاصة!
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-right" dir="rtl">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-right">
                       {[
-                        { icon: '🌐', text: 'صاوب ليا موقع إلكتروني احترافي لوكالة تسويق رقمي مع الأسعار ونموذج تواصل' },
-                        { icon: '🎨', text: 'رسم ليا صورة مدينة مستقبلية في المغرب عند غروب الشمس بجودة عالية' },
-                        { icon: '💻', text: 'اكتب ليا كود Python احترافي مع الشرح المبسط' },
-                        { icon: '🎓', text: 'حل ليا هاد المعادلة خطوة بخطوة: 3x² - 12x + 9 = 0' }
+                        { icon: '🌐', text: 'صاوب ليا موقع احترافي لمتجر إلكتروني عصري مع الأسعار ونموذج الطلب' },
+                        { icon: '🎨', text: 'رسم ليا صورة رائد فضاء مغربي فوق كوكب المريخ بجودة سينمائية 8K' },
+                        { icon: '💻', text: 'اكتب ليا كود لعبة Snake بـ HTML و JavaScript باش نشغلها دابا' },
+                        { icon: '📊', text: 'دير ليا مبيان تحليلي لأقوى 5 لغات برمجة مطلوبة فـ 2026' }
                       ].map((item, idx) => (
                         <button
                           key={idx}
@@ -661,46 +937,72 @@ CRITICAL QUALITY STANDARDS:
                 )}
 
                 {activeChat?.messages.map((m) => (
-                  <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
                     <div
                       className={`max-w-[92%] sm:max-w-[85%] rounded-2xl p-4 sm:p-5 space-y-3 ${
                         m.role === 'user'
-                          ? 'bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-lg'
+                          ? 'bg-gradient-to-l from-cyan-600 to-indigo-600 text-white shadow-lg'
                           : darkMode
                           ? 'bg-slate-900/90 border border-slate-800 text-slate-100'
                           : 'bg-white border border-slate-200 text-slate-900 shadow-sm'
                       }`}
                     >
                       {m.role === 'assistant' && (
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 pb-1 border-b border-slate-800/60">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 pb-1.5 border-b border-slate-800/60">
                           <span className="font-bold text-cyan-400 flex items-center gap-1.5">
                             <Icon name="sparkles" className="w-3.5 h-3.5" />
                             <span>NexusAI</span>
                           </span>
-                          <button
-                            onClick={() => speakText(m.content)}
-                            className="hover:text-cyan-400 flex items-center gap-1 transition"
-                          >
-                            <Icon name="volume-2" className="w-3.5 h-3.5" />
-                            <span>استماع</span>
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              onClick={() => speakText(m.content)}
+                              className="hover:text-cyan-400 flex items-center gap-1 transition"
+                            >
+                              <Icon name="volume-2" className="w-3.5 h-3.5" />
+                              <span>استماع</span>
+                            </button>
+                            <button
+                              onClick={() => exportMessageAsDoc(m)}
+                              className="hover:text-emerald-400 flex items-center gap-1 transition"
+                            >
+                              <Icon name="file-text" className="w-3.5 h-3.5" />
+                              <span>تصدير PDF</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Uploaded Image or File Preview in User Bubble */}
+                      {m.attachmentPreview && (
+                        <img
+                          src={m.attachmentPreview}
+                          alt="Uploaded"
+                          className="max-h-56 rounded-xl border border-white/20 object-contain"
+                        />
+                      )}
+                      {m.attachmentName && !m.attachmentPreview && (
+                        <div className="px-3 py-1.5 rounded-lg bg-black/25 text-xs font-mono">
+                          📎 {m.attachmentName}
                         </div>
                       )}
 
                       {m.role === 'user' ? (
                         <div className="text-sm whitespace-pre-wrap leading-relaxed">{m.content}</div>
                       ) : (
-                        <MarkdownView content={m.content} darkMode={darkMode} />
+                        <MarkdownView content={m.content} onRunSandbox={handleRunSandbox} />
                       )}
 
-                      {/* Generated Image Inside Conversation */}
+                      {/* Interactive Chart */}
+                      {m.chartData && <InteractiveChartCard chartData={m.chartData} />}
+
+                      {/* Generated Image */}
                       {m.imageUrl && (
                         <div className="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 p-2 space-y-2">
-                          <img src={m.imageUrl} alt="NexusAI Generated" className="w-full max-h-[420px] object-contain rounded-lg" />
+                          <img src={m.imageUrl} alt="NexusAI Art" className="w-full max-h-[420px] object-contain rounded-lg" />
                           <div className="flex justify-end">
                             <a
                               href={m.imageUrl}
-                              download={`nexusai-image-${Date.now()}.png`}
+                              download={`nexusai-art-${Date.now()}.png`}
                               className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold"
                             >
                               ⬇️ تحميل الصورة (PNG)
@@ -709,7 +1011,7 @@ CRITICAL QUALITY STANDARDS:
                         </div>
                       )}
 
-                      {/* Live Interactive Website Preview Inside Conversation */}
+                      {/* Live Website Builder Preview */}
                       {m.websiteHtml && (
                         <div className="rounded-2xl overflow-hidden border border-emerald-500/40 bg-slate-950 shadow-xl">
                           <div className="px-3.5 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -765,14 +1067,47 @@ CRITICAL QUALITY STANDARDS:
               </div>
             </div>
 
-            {/* Clean ChatGPT-Style Bottom Input Bar */}
+            {/* Bottom Multimodal Input Composer */}
             <div className="p-3 sm:p-5 border-t border-slate-800/60">
-              <div className="max-w-3xl mx-auto">
+              <div className="max-w-3xl mx-auto space-y-2">
+                {/* Attachment Preview Pill */}
+                {attachment && (
+                  <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs text-cyan-300">
+                    <div className="flex items-center gap-2.5 truncate">
+                      {attachment.previewUrl ? (
+                        <img src={attachment.previewUrl} className="w-8 h-8 rounded object-cover" />
+                      ) : (
+                        <span>📄</span>
+                      )}
+                      <span className="truncate font-semibold">{attachment.name}</span>
+                    </div>
+                    <button onClick={() => setAttachment(null)} className="text-rose-400 hover:text-rose-300 font-bold px-2">
+                      ✕
+                    </button>
+                  </div>
+                )}
+
                 <div
                   className={`flex items-center gap-2 p-2 rounded-2xl border transition focus-within:border-cyan-500 shadow-xl ${
-                    darkMode ? 'bg-[#0b101d] border-slate-800' : 'bg-white border-slate-300'
+                    darkMode ? 'bg-[#0a0f1d] border-slate-800' : 'bg-white border-slate-300'
                   }`}
                 >
+                  {/* Hidden File / Image Input */}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,.txt,.js,.py,.html,.css,.json,.csv,.md"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    title="إرفاق صورة أو ملف لتحليله"
+                    className="p-2.5 rounded-xl text-slate-400 hover:text-cyan-400 hover:bg-slate-800/60 transition shrink-0"
+                  >
+                    <Icon name="paperclip" className="w-4 h-4" />
+                  </button>
+
                   <button
                     onClick={startAgentVoiceInput}
                     title="تحدث بالصوت"
@@ -789,13 +1124,13 @@ CRITICAL QUALITY STANDARDS:
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && sendChat()}
-                    placeholder="اكتب رسالتك لـ NexusAI (بناء موقع، رسم صورة، كود، تمرين، ترجمة)..."
+                    placeholder="اكتب رسالتك أو ارفع صورة لـ NexusAI..."
                     className="flex-1 bg-transparent px-2 py-2 text-sm outline-none"
                   />
 
                   <button
                     onClick={() => sendChat()}
-                    disabled={chatLoading || !chatInput.trim()}
+                    disabled={chatLoading || (!chatInput.trim() && !attachment)}
                     className="p-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:opacity-95 text-white font-bold text-xs disabled:opacity-40 transition shrink-0"
                   >
                     إرسال
@@ -804,6 +1139,58 @@ CRITICAL QUALITY STANDARDS:
               </div>
             </div>
           </div>
+
+          {/* AGENT MEMORY MODAL */}
+          {showMemoryModal && (
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs">
+              <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${cardCls}`}>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-lg flex items-center gap-2">
+                    <span>🧠 ذاكرة الوكيل الدائمة</span>
+                  </h3>
+                  <button onClick={() => setShowMemoryModal(false)} className="text-slate-400 hover:text-white">✕</button>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  يتذكر NexusAI معلوماتك وتفضيلاتك تلقائياً عبر جميع المحادثات. يمكنك إضافة أو حذف أي معلومة هنا:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    value={newMemoryInput}
+                    onChange={(e) => setNewMemoryInput(e.target.value)}
+                    placeholder="مثلاً: اسمي ياسين وأنا مبرمج مواقع..."
+                    className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white outline-none"
+                  />
+                  <button
+                    onClick={() => {
+                      if (!newMemoryInput.trim()) return;
+                      setAgentMemory((prev) => [...prev, newMemoryInput.trim()]);
+                      setNewMemoryInput('');
+                    }}
+                    className="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
+                  >
+                    إضافة
+                  </button>
+                </div>
+                <div className="max-h-52 overflow-y-auto space-y-2">
+                  {agentMemory.length === 0 ? (
+                    <div className="text-xs text-slate-500 text-center py-4">الذاكرة فارغة حالياً</div>
+                  ) : (
+                    agentMemory.map((mem, idx) => (
+                      <div key={idx} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                        <span>{mem}</span>
+                        <button
+                          onClick={() => setAgentMemory((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-rose-400 hover:text-rose-300 px-1"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* SETTINGS MODAL (API KEY) */}
           {showSettings && (
@@ -815,10 +1202,11 @@ CRITICAL QUALITY STANDARDS:
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   1. ادخل إلى <strong>aistudio.google.com</strong> واحصل على مفتاح API مجاني.<br />
-                  2. ألصق المفتاح في الأسفل ليشتغل NexusAI بكامل قدراته.
+                  2. ألصق المفتاح في الأسفل لتشغيل جميع قدرات NexusAI.
                 </p>
                 <input
                   type="password"
+                  dir="ltr"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   placeholder="AIzaSy..."
@@ -869,7 +1257,25 @@ CRITICAL QUALITY STANDARDS:
             </div>
           )}
 
-          {/* FULLSCREEN WEBSITE PREVIEW & LIVE CODE EDITOR MODAL */}
+          {/* LIVE CODE SANDBOX MODAL */}
+          {sandboxModalHtml && (
+            <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 backdrop-blur-xs">
+              <div className="w-full max-w-4xl h-[80vh] rounded-2xl border border-emerald-500/40 bg-slate-950 flex flex-col overflow-hidden shadow-2xl">
+                <div className="px-4 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-400">▶ بيئة التشغيل الحية (Live Sandbox)</span>
+                  <button
+                    onClick={() => setSandboxModalHtml(null)}
+                    className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold"
+                  >
+                    إغلاق ✕
+                  </button>
+                </div>
+                <iframe title="Code Sandbox" srcDoc={sandboxModalHtml} className="w-full flex-1 bg-white" />
+              </div>
+            </div>
+          )}
+
+          {/* FULLSCREEN WEBSITE PREVIEW & CODE EDITOR MODAL */}
           {previewModalData && (
             <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3 sm:p-6 backdrop-blur-xs">
               <div className="w-full max-w-6xl h-[90vh] rounded-2xl border border-slate-700 bg-slate-950 flex flex-col overflow-hidden shadow-2xl">
@@ -918,6 +1324,7 @@ CRITICAL QUALITY STANDARDS:
                   <iframe title="Fullscreen Website Preview" srcDoc={previewModalData.html} className="w-full flex-1 bg-white" />
                 ) : (
                   <textarea
+                    dir="ltr"
                     value={previewModalData.html}
                     onChange={(e) => setPreviewModalData({ ...previewModalData, html: e.target.value })}
                     className="w-full flex-1 p-4 bg-[#060913] text-emerald-300 font-mono text-xs outline-none resize-none"
