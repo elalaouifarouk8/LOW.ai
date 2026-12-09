@@ -1,192 +1,2328 @@
-{ name: 'Oil Painting', suffix: ', classical fine art oil painting on canvas, visible brushstrokes, rich pigment texture, dramatic lighting' },
-    { name: '3D Game Render', suffix: ', realistic 3D CGI game render, Unreal Engine 5 environment, cinematic lighting, high detail, no anime' },
-    { name: 'Minimalist Vector', suffix: ', clean modern vector illustration, flat geometric shapes, crisp edges, balanced composition' }
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  signInAnonymously,
+  signInWithCustomToken,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  updateProfile
+} from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  getDoc,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  collection
+} from 'firebase/firestore';
+import {
+  MessageSquare,
+  Globe,
+  Image as ImageIcon,
+  Code2,
+  GraduationCap,
+  Languages,
+  Mic,
+  MicOff,
+  PenTool,
+  LayoutDashboard,
+  Plus,
+  Search,
+  Trash2,
+  Edit3,
+  Check,
+  X,
+  Send,
+  Sparkles,
+  Settings,
+  Sun,
+  Moon,
+  LogOut,
+  User,
+  Copy,
+  Download,
+  Play,
+  Square,
+  Volume2,
+  Monitor,
+  Tablet,
+  Smartphone,
+  ChevronLeft,
+  ChevronRight,
+  Menu,
+  Terminal,
+  Cpu,
+  Key,
+  ShieldCheck,
+  RefreshCw,
+  Wand2,
+  ExternalLink,
+  AlertCircle,
+  BookOpen,
+  Layers,
+  Zap,
+  CheckCircle2,
+  Eye,
+  FileCode
+} from 'lucide-react';
+
+// ============================================================================
+// FIREBASE INITIALIZATION & CONFIGURATION
+// ============================================================================
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+  apiKey: "demo-key",
+  authDomain: "demo.firebaseapp.com",
+  projectId: "demo-project"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'nexus-ai-saas-platform';
+
+// ============================================================================
+// GEMINI API HELPERS WITH EXPONENTIAL BACKOFF
+// ============================================================================
+const fetchWithBackoff = async (url, options, maxRetries = 4) => {
+  let delay = 1000;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(url, options);
+      if (response.status === 429 || response.status >= 500) {
+        if (attempt === maxRetries) {
+          const errText = await response.text();
+          throw new Error(`API Error (${response.status}): ${errText}`);
+        }
+        await new Promise((res) => setTimeout(res, delay));
+        delay *= 2;
+        continue;
+      }
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData?.error?.message || `Request failed with status ${response.status}`);
+      }
+      return await response.json();
+    } catch (err) {
+      if (attempt === maxRetries) throw err;
+      await new Promise((res) => setTimeout(res, delay));
+      delay *= 2;
+    }
+  }
+};
+
+const callGeminiText = async ({
+  prompt,
+  history = [],
+  systemInstruction = '',
+  customApiKey = '',
+  useSearch = false
+}) => {
+  const apiKey = customApiKey.trim() || '';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+  const contents = [
+    ...history.map((msg) => ({
+      role: msg.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: msg.content }]
+    })),
+    {
+      role: 'user',
+      parts: [{ text: prompt }]
+    }
   ];
 
-  const aspectRatios = ['1:1', '16:9', '9:16', '4:3', '3:4'];
+  const payload = {
+    contents,
+    ...(systemInstruction
+      ? { systemInstruction: { parts: [{ text: systemInstruction }] } }
+      : {}),
+    ...(useSearch ? { tools: [{ google_search: {} }] } : {})
+  };
 
-  const handleGenerateImage = async (e) => {
-    e?.preventDefault();
-    if (!prompt.trim() || isGenerating) return;
-    setIsGenerating(true);
-    setError('');
-    try {
-      const selectedStyle = artStyles.find((s) => s.name === style);
-      const fullPrompt = `${prompt.trim()}${selectedStyle?.suffix || ''}`;
-      const imageUrl = await generateGeminiImage({
-        prompt: fullPrompt,
-        aspectRatio,
-        apiKey
-      });
-      const newItem = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        url: imageUrl,
-        prompt: prompt.trim(),
-        style,
-        aspectRatio,
-        createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      setGallery((prev) => [newItem, ...prev]);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setIsGenerating(false);
+  const result = await fetchWithBackoff(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) {
+    throw new Error('No response generated by Gemini. Please verify your prompt or API configuration.');
+  }
+  return text;
+};
+
+const callGeminiImage = async ({
+  prompt,
+  aspectRatio = '1:1',
+  customApiKey = ''
+}) => {
+  const apiKey = customApiKey.trim() || '';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
+
+  const payload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: prompt }]
+      }
+    ],
+    generationConfig: {
+      responseModalities: ['IMAGE'],
+      imageConfig: { aspectRatio }
     }
   };
 
-  const handleDownloadImage = (item) => {
-    const link = document.createElement('a');
-    link.href = item.url;
-    link.download = `nexus-image-${item.id}.png`;
-    link.click();
+  const result = await fetchWithBackoff(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  const part = result?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+  if (!part?.inlineData?.data) {
+    throw new Error('Image generation did not return visual data. Try adjusting your prompt.');
+  }
+  const mimeType = part.inlineData.mimeType || 'image/png';
+  return `data:${mimeType};base64,${part.inlineData.data}`;
+};
+
+// ============================================================================
+// RICH MARKDOWN & CODE BLOCK RENDERER COMPONENT
+// ============================================================================
+const MarkdownRenderer = ({ content, darkMode }) => {
+  const [copiedIndex, setCopiedIndex] = useState(null);
+
+  const handleCopy = (code, idx) => {
+    navigator.clipboard.writeText(code);
+    setCopiedIndex(idx);
+    setTimeout(() => setCopiedIndex(null), 2000);
+  };
+
+  // Parse fenced code blocks ```lang ... ```
+  const segments = useMemo(() => {
+    if (!content) return [];
+    const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    const parts = [];
+    let lastIndex = 0;
+    let match;
+
+    while ((match = regex.exec(content)) !== null) {
+      if (match.index > lastIndex) {
+        parts.push({
+          type: 'text',
+          value: content.slice(lastIndex, match.index)
+        });
+      }
+      parts.push({
+        type: 'code',
+        language: match[1] || 'plaintext',
+        value: match[2].trim()
+      });
+      lastIndex = regex.lastIndex;
+    }
+
+    if (lastIndex < content.length) {
+      parts.push({
+        type: 'text',
+        value: content.slice(lastIndex)
+      });
+    }
+    return parts;
+  }, [content]);
+
+  const formatInlineText = (textBlock) => {
+    const lines = textBlock.split('\n');
+    return lines.map((line, lIdx) => {
+      // Headers
+      if (line.startsWith('### ')) {
+        return (
+          <h3 key={lIdx} className="text-base font-bold mt-4 mb-1.5 text-cyan-500">
+            {line.replace('### ', '')}
+          </h3>
+        );
+      }
+      if (line.startsWith('## ')) {
+        return (
+          <h2 key={lIdx} className="text-lg font-bold mt-5 mb-2 text-indigo-400">
+            {line.replace('## ', '')}
+          </h2>
+        );
+      }
+      if (line.startsWith('# ')) {
+        return (
+          <h1 key={lIdx} className="text-xl font-extrabold mt-5 mb-2">
+            {line.replace('# ', '')}
+          </h1>
+        );
+      }
+
+      // Bullet points
+      const isBullet = /^(\s*[-*•]\s+)/.test(line);
+      const isNumbered = /^(\s*\d+\.\s+)/.test(line);
+      const cleanLine = isBullet
+        ? line.replace(/^(\s*[-*•]\s+)/, '')
+        : isNumbered
+        ? line
+        : line;
+
+      // Inline bold **text** and inline code `code`
+      const tokens = cleanLine.split(/(\*\*.*?\*\*|`[^`]+`)/g);
+      const renderedTokens = tokens.map((tok, tIdx) => {
+        if (tok.startsWith('**') && tok.endsWith('**')) {
+          return (
+            <strong key={tIdx} className="font-semibold text-cyan-400 dark:text-cyan-300">
+              {tok.slice(2, -2)}
+            </strong>
+          );
+        }
+        if (tok.startsWith('`') && tok.endsWith('`')) {
+          return (
+            <code
+              key={tIdx}
+              className={`px-1.5 py-0.5 rounded text-xs font-mono ${
+                darkMode
+                  ? 'bg-slate-800 text-cyan-300 border border-slate-700'
+                  : 'bg-slate-200 text-indigo-700'
+              }`}
+            >
+              {tok.slice(1, -1)}
+            </code>
+          );
+        }
+        return tok;
+      });
+
+      if (isBullet) {
+        return (
+          <div key={lIdx} className="flex items-start gap-2 my-1 pl-2">
+            <span className="text-cyan-500 mt-1">•</span>
+            <span className="leading-relaxed">{renderedTokens}</span>
+          </div>
+        );
+      }
+
+      if (!line.trim()) {
+        return <div key={lIdx} className="h-2" />;
+      }
+
+      return (
+        <p key={lIdx} className="leading-relaxed my-1">
+          {renderedTokens}
+        </p>
+      );
+    });
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-full overflow-hidden">
-      {/* Left Controls */}
-      <div
-        className={`w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r p-5 flex flex-col gap-4 overflow-y-auto ${
-          isDark ? 'border-slate-800 bg-slate-900/50' : 'border-slate-200 bg-white'
+    <div className="space-y-3 text-sm sm:text-[15px] break-words">
+      {segments.map((seg, idx) => {
+        if (seg.type === 'code') {
+          return (
+            <div
+              key={idx}
+              className={`my-3 rounded-xl overflow-hidden border ${
+                darkMode
+                  ? 'bg-[#090d16] border-slate-800 shadow-lg'
+                  : 'bg-slate-900 border-slate-300 shadow-md'
+              }`}
+            >
+              <div className="flex items-center justify-between px-4 py-2 bg-slate-800/80 border-b border-slate-700/80 text-xs text-slate-300">
+                <span className="font-mono uppercase tracking-wider text-cyan-400 font-semibold">
+                  {seg.language}
+                </span>
+                <button
+                  onClick={() => handleCopy(seg.value, idx)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-700/70 hover:bg-slate-600 text-slate-200 transition"
+                >
+                  {copiedIndex === idx ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-400">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy code</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="p-4 overflow-x-auto text-xs sm:text-sm font-mono text-slate-100 leading-relaxed">
+                <code>{seg.value}</code>
+              </pre>
+            </div>
+          );
+        }
+        return <div key={idx}>{formatInlineText(seg.value)}</div>;
+      })}
+    </div>
+  );
+};
+
+// ============================================================================
+// TOOLS METADATA REGISTRY
+// ============================================================================
+const AI_TOOLS = [
+  {
+    id: 'dashboard',
+    name: 'AI Hub Dashboard',
+    shortName: 'Dashboard',
+    icon: LayoutDashboard,
+    color: 'from-cyan-500 to-blue-600',
+    badge: 'Overview',
+    description: 'Central command deck with quick-launch workspaces, omni-prompt bar, and usage telemetry.'
+  },
+  {
+    id: 'chatbot',
+    name: 'Nexus Omni-Chat',
+    shortName: 'AI Chatbot',
+    icon: MessageSquare,
+    color: 'from-indigo-500 to-purple-600',
+    badge: 'Gemini 3 Flash',
+    description: 'Context-aware conversational intelligence with full memory, search grounding, and multilingual mastery.'
+  },
+  {
+    id: 'website',
+    name: 'AI Website Builder',
+    shortName: 'Website Gen',
+    icon: Globe,
+    color: 'from-emerald-500 to-teal-600',
+    badge: 'Live Preview',
+    description: 'Generate complete, responsive HTML/CSS/JS websites from natural language with instant preview & export.'
+  },
+  {
+    id: 'image',
+    name: 'AI Image Studio',
+    shortName: 'Image Gen',
+    icon: ImageIcon,
+    color: 'from-pink-500 to-rose-600',
+    badge: 'Imagen 3.1',
+    description: 'Synthesize ultra-high-resolution artwork, UI renders, and photorealistic visuals across curated art styles.'
+  },
+  {
+    id: 'coding',
+    name: 'AI Code Architect',
+    shortName: 'Coding AI',
+    icon: Code2,
+    color: 'from-amber-500 to-orange-600',
+    badge: '8+ Languages',
+    description: 'Write, debug, explain, and refactor production code in Python, JS, TypeScript, C++, Rust, Java & SQL.'
+  },
+  {
+    id: 'homework',
+    name: 'AI Academic Tutor',
+    shortName: 'Homework AI',
+    icon: GraduationCap,
+    color: 'from-violet-500 to-fuchsia-600',
+    badge: 'Step-by-Step',
+    description: 'Master Mathematics, Physics, Chemistry, Biology, and Humanities with structured step-by-step derivations.'
+  },
+  {
+    id: 'translator',
+    name: 'Neural Translator',
+    shortName: 'Translator',
+    icon: Languages,
+    color: 'from-sky-500 to-cyan-600',
+    badge: 'RTL & TTS',
+    description: 'Instant context-accurate translation across Arabic, English, French, Spanish & more with audio synthesis.'
+  },
+  {
+    id: 'voice',
+    name: 'AI Voice Companion',
+    shortName: 'Voice AI',
+    icon: Mic,
+    color: 'from-red-500 to-pink-600',
+    badge: 'Hands-Free',
+    description: 'Real-time spoken dialogue with live acoustic visualizer, speech-to-text, and neural voice playback.'
+  },
+  {
+    id: 'writing',
+    name: 'AI Content Studio',
+    shortName: 'Writing AI',
+    icon: PenTool,
+    color: 'from-teal-500 to-emerald-600',
+    badge: 'Pro Templates',
+    description: 'Craft articles, academic essays, executive emails, creative fiction, and summaries with tone precision.'
+  }
+];
+
+// ============================================================================
+// MAIN APPLICATION COMPONENT
+// ============================================================================
+export default function App() {
+  // Theme & Layout State
+  const [darkMode, setDarkMode] = useState(true);
+  const [activeTool, setActiveTool] = useState('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Auth & User Profile State
+  const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authName, setAuthName] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // Settings & API Key Override State
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [customApiKey, setCustomApiKey] = useState('');
+  const [voiceRate, setVoiceRate] = useState(1.0);
+  const [useSearchGrounding, setUseSearchGrounding] = useState(false);
+
+  // Chat History & Active Conversation State (Firestore Synced)
+  const [chats, setChats] = useState([]);
+  const [activeChatId, setActiveChatId] = useState(null);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [renamingChatId, setRenamingChatId] = useState(null);
+  const [renameTitleValue, setRenameTitleValue] = useState('');
+
+  // Omni-bar & Chatbot State
+  const [omniInput, setOmniInput] = useState('');
+  const [chatInput, setChatInput] = useState('');
+  const [isChatLoading, setIsChatLoading] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const chatEndRef = useRef(null);
+
+  // Global Toast Notification
+  const [toast, setToast] = useState(null);
+  const triggerToast = (message, type = 'info') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  // ==========================================================================
+  // 1. FIREBASE AUTHENTICATION LIFECYCLE
+  // ==========================================================================
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else if (!auth.currentUser) {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error('Auth initialization warning:', err);
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // ==========================================================================
+  // 2. FIRESTORE REAL-TIME CHAT HISTORY SYNC
+  // ==========================================================================
+  useEffect(() => {
+    if (!user) {
+      setChats([]);
+      return;
+    }
+
+    const chatsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'chats');
+    const unsubscribe = onSnapshot(
+      chatsRef,
+      (snapshot) => {
+        const loadedChats = snapshot.docs.map((docSnap) => ({
+          id: docSnap.id,
+          ...docSnap.data()
+        }));
+        // Sort descending by updatedAt in JS memory (Rule 2 compliance)
+        loadedChats.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        setChats(loadedChats);
+      },
+      (error) => {
+        console.error('Firestore chat sync error:', error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const activeChat = useMemo(
+    () => chats.find((c) => c.id === activeChatId) || null,
+    [chats, activeChatId]
+  );
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeChat?.messages, isChatLoading]);
+
+  // ==========================================================================
+  // CHAT CRUD OPERATIONS
+  // ==========================================================================
+  const createNewChat = async (initialPrompt = null) => {
+    setActiveTool('chatbot');
+    setMobileMenuOpen(false);
+    setChatError('');
+
+    if (!initialPrompt) {
+      setActiveChatId(null);
+      return;
+    }
+
+    await handleSendChatMessage(initialPrompt, true);
+  };
+
+  const handleSendChatMessage = async (overrideText = null, forceNew = false) => {
+    const textToSend = (overrideText !== null ? overrideText : chatInput).trim();
+    if (!textToSend || isChatLoading) return;
+
+    setChatInput('');
+    setChatError('');
+    setIsChatLoading(true);
+
+    try {
+      let currentId = forceNew ? null : activeChatId;
+      let existingMessages = [];
+
+      if (currentId) {
+        const found = chats.find((c) => c.id === currentId);
+        existingMessages = found?.messages || [];
+      }
+
+      const userMsg = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        content: textToSend,
+        timestamp: Date.now()
+      };
+
+      const updatedMessagesWithUser = [...existingMessages, userMsg];
+
+      // Persist user message immediately to Firestore
+      if (user) {
+        if (!currentId) {
+          const title =
+            textToSend.length > 36 ? textToSend.slice(0, 36) + '...' : textToSend;
+          const docRef = await addDoc(
+            collection(db, 'artifacts', appId, 'users', user.uid, 'chats'),
+            {
+              title,
+              messages: updatedMessagesWithUser,
+              createdAt: Date.now(),
+              updatedAt: Date.now()
+            }
+          );
+          currentId = docRef.id;
+          setActiveChatId(currentId);
+        } else {
+          await updateDoc(
+            doc(db, 'artifacts', appId, 'users', user.uid, 'chats', currentId),
+            {
+              messages: updatedMessagesWithUser,
+              updatedAt: Date.now()
+            }
+          );
+        }
+      }
+
+      // Query Gemini API with full conversation context
+      const aiReplyText = await callGeminiText({
+        prompt: textToSend,
+        history: existingMessages.slice(-12), // Keep last 12 turns for context window efficiency
+        systemInstruction:
+          'You are NexusAI, an advanced, articulate, and helpful AI assistant. Format responses cleanly using Markdown, code blocks with language tags when writing code, and clear structured lists. Respond in the same language as the user.',
+        customApiKey,
+        useSearch: useSearchGrounding
+      });
+
+      const assistantMsg = {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: aiReplyText,
+        timestamp: Date.now()
+      };
+
+      const finalMessages = [...updatedMessagesWithUser, assistantMsg];
+
+      if (user && currentId) {
+        await updateDoc(
+          doc(db, 'artifacts', appId, 'users', user.uid, 'chats', currentId),
+          {
+            messages: finalMessages,
+            updatedAt: Date.now()
+          }
+        );
+      }
+    } catch (err) {
+      setChatError(err.message || 'Failed to communicate with Gemini AI.');
+    } finally {
+      setIsChatLoading(false);
+    }
+  };
+
+  const handleRenameChat = async (chatId) => {
+    if (!renameTitleValue.trim() || !user) {
+      setRenamingChatId(null);
+      return;
+    }
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'chats', chatId), {
+        title: renameTitleValue.trim()
+      });
+      triggerToast('Conversation renamed', 'success');
+    } catch (err) {
+      triggerToast('Could not rename chat', 'error');
+    } finally {
+      setRenamingChatId(null);
+    }
+  };
+
+  const handleDeleteChat = async (e, chatId) => {
+    e.stopPropagation();
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'chats', chatId));
+      if (activeChatId === chatId) setActiveChatId(null);
+      triggerToast('Conversation deleted', 'info');
+    } catch (err) {
+      triggerToast('Failed to delete conversation', 'error');
+    }
+  };
+
+  // ==========================================================================
+  // USER AUTHENTICATION HANDLERS
+  // ==========================================================================
+  const handleEmailAuth = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      if (authMode === 'register') {
+        const cred = await createUserWithEmailAndPassword(auth, authEmail, authPassword);
+        if (authName.trim()) {
+          await updateProfile(cred.user, { displayName: authName.trim() });
+        }
+        triggerToast('Account created & signed in!', 'success');
+      } else {
+        await signInWithEmailAndPassword(auth, authEmail, authPassword);
+        triggerToast('Welcome back to NexusAI!', 'success');
+      }
+      setShowAuthModal(false);
+      setAuthEmail('');
+      setAuthPassword('');
+      setAuthName('');
+    } catch (err) {
+      setAuthError(err.message || 'Authentication failed. Check credentials or enable Email Auth.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleGuestSwitch = async () => {
+    setAuthLoading(true);
+    try {
+      await signInAnonymously(auth);
+      setShowAuthModal(false);
+      triggerToast('Signed in with Cloud Guest Workspace', 'success');
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOutUser = async () => {
+    try {
+      await signOut(auth);
+      await signInAnonymously(auth);
+      setActiveChatId(null);
+      triggerToast('Signed out to Guest Workspace', 'info');
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // ==========================================================================
+  // FILTERED CHATS FOR SIDEBAR
+  // ==========================================================================
+  const filteredChats = useMemo(() => {
+    if (!chatSearchQuery.trim()) return chats;
+    const q = chatSearchQuery.toLowerCase();
+    return chats.filter((c) => (c.title || '').toLowerCase().includes(q));
+  }, [chats, chatSearchQuery]);
+
+  // ==========================================================================
+  // RENDER HELPERS
+  // ==========================================================================
+  const bgMain = darkMode ? 'bg-[#060913] text-slate-100' : 'bg-slate-50 text-slate-900';
+  const bgSidebar = darkMode
+    ? 'bg-[#0b101d]/95 border-slate-800/80'
+    : 'bg-white border-slate-200';
+  const cardSurface = darkMode
+    ? 'bg-slate-900/70 border-slate-800/80 backdrop-blur-xl'
+    : 'bg-white border-slate-200/90 shadow-sm';
+
+  return (
+    <div className={`min-h-screen flex flex-col md:flex-row transition-colors duration-300 ${bgMain}`}>
+      {/* Global Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-slate-900/95 text-white border border-cyan-500/40 shadow-2xl backdrop-blur-md animate-bounce">
+          <Sparkles className="w-4 h-4 text-cyan-400" />
+          <span className="text-sm font-medium">{toast.message}</span>
+        </div>
+      )}
+
+      {/* Mobile Header Bar */}
+      <header
+        className={`md:hidden flex items-center justify-between px-4 py-3 border-b sticky top-0 z-30 backdrop-blur-md ${
+          darkMode ? 'bg-[#0b101d]/90 border-slate-800' : 'bg-white/90 border-slate-200'
         }`}
       >
-        <div>
-          <div className="flex items-center gap-2 text-fuchsia-500 font-semibold text-xs uppercase tracking-wider mb-1">
-            <ImageIcon className="w-4 h-4" />
-            <span>AI Image Studio</span>
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="p-2 rounded-lg hover:bg-slate-800/50"
+            aria-label="Toggle Menu"
+          >
+            <Menu className="w-5 h-5 text-cyan-500" />
+          </button>
+          <div
+            onClick={() => setActiveTool('dashboard')}
+            className="flex items-center gap-2 cursor-pointer"
+          >
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
+              <Cpu className="w-4 h-4 text-white" />
+            </div>
+            <span className="font-bold tracking-tight text-base">
+              Nexus<span className="text-cyan-500">AI</span>
+            </span>
           </div>
-          <h2 className="text-lg font-bold">Text to Image</h2>
-          <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Describe the scene, choose a style and aspect ratio, then generate and save.
-          </p>
         </div>
 
-        <form onSubmit={handleGenerateImage} className="space-y-4">
-          <textarea
-            rows={4}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe what you want to see in detail..."
-            className={`w-full rounded-xl p-3 text-sm border resize-none focus:outline-none focus:border-fuchsia-500 ${
-              isDark
-                ? 'bg-slate-950 border-slate-800 text-slate-100'
-                : 'bg-slate-50 border-slate-300 text-slate-900'
-            }`}
-          />
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setDarkMode(!darkMode)}
+            className="p-2 rounded-lg border border-slate-700/40"
+          >
+            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
+          </button>
+          <button
+            onClick={() => setShowSettingsModal(true)}
+            className="p-2 rounded-lg border border-slate-700/40"
+          >
+            <Settings className="w-4 h-4 text-cyan-500" />
+          </button>
+        </div>
+      </header>
 
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider mb-2 text-slate-400">
-              Art Style
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {artStyles.map((s) => (
-                <button
-                  type="button"
-                  key={s.name}
-                  onClick={() => setStyle(s.name)}
-                  className={`px-3 py-2 rounded-xl text-xs font-medium text-left border transition-all ${
-                    style === s.name
-                      ? 'bg-fuchsia-600 text-white border-fuchsia-500 shadow-sm'
-                      : isDark
-                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {s.name}
-                </button>
-              ))}
-            </div>
-          </div>
+      {/* Mobile Drawer Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          onClick={() => setMobileMenuOpen(false)}
+          className="fixed inset-0 bg-black/60 z-30 md:hidden backdrop-blur-xs"
+        />
+      )}
 
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider mb-2 text-slate-400">
-              Aspect Ratio
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {aspectRatios.map((ratio) => (
-                <button
-                  type="button"
-                  key={ratio}
-                  onClick={() => setAspectRatio(ratio)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
-                    aspectRatio === ratio
-                      ? 'bg-indigo-600 text-white border-indigo-500'
-                      : isDark
-                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {ratio}
-                </button>
-              ))}
+      {/* ==================================================================== */}
+      {/* LEFT SIDEBAR NAVIGATION & PERSISTENT CHAT HISTORY                    */}
+      {/* ==================================================================== */}
+      <aside
+        className={`fixed md:sticky top-0 left-0 z-40 h-screen flex flex-col border-r transition-all duration-300 ${bgSidebar} ${
+          mobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full md:translate-x-0'
+        } ${sidebarOpen ? 'md:w-72' : 'md:w-20'}`}
+      >
+        {/* Brand Header */}
+        <div className="p-4 flex items-center justify-between border-b border-slate-800/40">
+          <div
+            onClick={() => {
+              setActiveTool('dashboard');
+              setMobileMenuOpen(false);
+            }}
+            className="flex items-center gap-3 cursor-pointer overflow-hidden"
+          >
+            <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/25">
+              <Cpu className="w-5 h-5 text-white" />
             </div>
+            {sidebarOpen && (
+              <div className="truncate">
+                <div className="font-extrabold text-lg tracking-tight leading-none">
+                  Nexus<span className="text-cyan-500">AI</span>
+                </div>
+                <span className="text-[10px] uppercase tracking-widest text-slate-400 font-semibold">
+                  Enterprise Studio
+                </span>
+              </div>
+            )}
           </div>
 
           <button
-            type="submit"
-            disabled={!prompt.trim() || isGenerating}
-            className="w-full py-3 px-4 rounded-xl font-semibold text-white bg-gradient-to-r from-fuchsia-600 to-pink-600 hover:from-fuchsia-500 hover:to-pink-500 disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-fuchsia-500/20 transition-all"
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            className="hidden md:flex p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800/50 transition"
+            title={sidebarOpen ? 'Collapse Sidebar' : 'Expand Sidebar'}
           >
-            {isGenerating ? (
+            {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* New Chat CTA */}
+        <div className="p-3">
+          <button
+            onClick={() => createNewChat()}
+            className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 shadow-lg shadow-cyan-500/20 transition-all active:scale-[0.98]`}
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            {sidebarOpen && <span>New AI Chat</span>}
+          </button>
+        </div>
+
+        {/* Scrollable Navigation & Chat History */}
+        <div className="flex-1 overflow-y-auto px-3 space-y-5 scrollbar-thin">
+          {/* AI Suite Tools List */}
+          <div>
+            {sidebarOpen && (
+              <div className="px-2 mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                AI Workspaces
+              </div>
+            )}
+            <nav className="space-y-1">
+              {AI_TOOLS.map((tool) => {
+                const Icon = tool.icon;
+                const isActive = activeTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    onClick={() => {
+                      setActiveTool(tool.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    title={!sidebarOpen ? tool.name : undefined}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                      isActive
+                        ? darkMode
+                          ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 shadow-xs'
+                          : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                        : darkMode
+                        ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-cyan-400' : 'text-slate-400'
+                      }`}
+                    />
+                    {sidebarOpen && <span className="truncate">{tool.shortName}</span>}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          {/* Saved Conversations Section */}
+          {sidebarOpen && (
+            <div className="pt-2 border-t border-slate-800/40">
+              <div className="px-2 mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Chat History ({chats.length})
+                </span>
+              </div>
+
+              {/* Search Chats */}
+              <div className="relative mb-2">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={chatSearchQuery}
+                  onChange={(e) => setChatSearchQuery(e.target.value)}
+                  placeholder="Search conversations..."
+                  className={`w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border outline-none transition ${
+                    darkMode
+                      ? 'bg-slate-900/90 border-slate-800 text-slate-200 focus:border-cyan-500/50'
+                      : 'bg-slate-100 border-slate-200 text-slate-800 focus:border-indigo-400'
+                  }`}
+                />
+              </div>
+
+              {/* Chat List */}
+              <div className="space-y-1 max-h-60 overflow-y-auto pr-1">
+                {filteredChats.length === 0 ? (
+                  <p className="text-xs text-slate-500 px-2 py-3 text-center">
+                    No saved conversations yet.
+                  </p>
+                ) : (
+                  filteredChats.map((chat) => {
+                    const isSelected = activeTool === 'chatbot' && activeChatId === chat.id;
+                    return (
+                      <div
+                        key={chat.id}
+                        onClick={() => {
+                          setActiveChatId(chat.id);
+                          setActiveTool('chatbot');
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`group flex items-center justify-between px-2.5 py-2 rounded-lg text-xs cursor-pointer transition ${
+                          isSelected
+                            ? darkMode
+                              ? 'bg-slate-800 text-cyan-300 font-medium'
+                              : 'bg-indigo-50 text-indigo-700 font-medium'
+                            : darkMode
+                            ? 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {renamingChatId === chat.id ? (
+                          <div
+                            className="flex items-center gap-1 w-full"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="text"
+                              value={renameTitleValue}
+                              onChange={(e) => setRenameTitleValue(e.target.value)}
+                              onKeyDown={(e) => e.key === 'Enter' && handleRenameChat(chat.id)}
+                              autoFocus
+                              className="w-full px-1.5 py-0.5 rounded bg-slate-950 text-white border border-cyan-500 outline-none"
+                            />
+                            <button
+                              onClick={() => handleRenameChat(chat.id)}
+                              className="text-emerald-400 hover:text-emerald-300"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="truncate pr-2">{chat.title || 'Untitled Chat'}</span>
+                            <div className="hidden group-hover:flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenamingChatId(chat.id);
+                                  setRenameTitleValue(chat.title || '');
+                                }}
+                                className="p-1 hover:text-cyan-400"
+                                title="Rename"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                              </button>
+                              <button
+                                onClick={(e) => handleDeleteChat(e, chat.id)}
+                                className="p-1 hover:text-rose-400"
+                                title="Delete"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom User Profile & Settings Bar */}
+        <div className="p-3 border-t border-slate-800/40 space-y-2">
+          {sidebarOpen && (
+            <div
+              className={`flex items-center justify-between p-2.5 rounded-xl border ${
+                darkMode ? 'bg-slate-900/80 border-slate-800' : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-cyan-500 to-purple-600 flex items-center justify-center text-white font-bold text-xs shrink-0">
+                  {user?.displayName
+                    ? user.displayName[0].toUpperCase()
+                    : user?.email
+                    ? user.email[0].toUpperCase()
+                    : 'G'}
+                </div>
+                <div className="truncate">
+                  <div className="text-xs font-semibold truncate">
+                    {user?.isAnonymous
+                      ? 'Guest Explorer'
+                      : user?.displayName || user?.email || 'Connecting...'}
+                  </div>
+                  <div className="text-[10px] text-emerald-400 flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
+                    Cloud Sync Active
+                  </div>
+                </div>
+              </div>
+
+              {user?.isAnonymous ? (
+                <button
+                  onClick={() => setShowAuthModal(true)}
+                  className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-cyan-500/20 text-cyan-400 hover:bg-cyan-500/30 transition shrink-0"
+                >
+                  Sign In
+                </button>
+              ) : (
+                <button
+                  onClick={handleSignOutUser}
+                  title="Sign Out"
+                  className="p-1.5 text-slate-400 hover:text-rose-400 transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Theme & Settings Controls */}
+          <div className="flex items-center justify-between gap-2">
+            <button
+              onClick={() => setDarkMode(!darkMode)}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-medium border transition ${
+                darkMode
+                  ? 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                  : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+              }`}
+              title="Toggle Light / Dark Theme"
+            >
+              {darkMode ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  {sidebarOpen && <span>Light</span>}
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-indigo-600" />
+                  {sidebarOpen && <span>Dark</span>}
+                </>
+              )}
+            </button>
+
+            <button
+              onClick={() => setShowSettingsModal(true)}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-medium border transition ${
+                darkMode
+                  ? 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-cyan-500/40'
+                  : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+              }`}
+              title="API & Account Settings"
+            >
+              <Settings className="w-3.5 h-3.5 text-cyan-500" />
+              {sidebarOpen && <span>Settings</span>}
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* ==================================================================== */}
+      {/* MAIN WORKSPACE CONTENT ROUTER                                        */}
+      {/* ==================================================================== */}
+      <main className="flex-1 flex flex-col min-w-0 min-h-screen">
+        {activeTool === 'dashboard' && (
+          <DashboardView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            setActiveTool={setActiveTool}
+            omniInput={omniInput}
+            setOmniInput={setOmniInput}
+            onStartOmniChat={(prompt) => createNewChat(prompt)}
+            chatsCount={chats.length}
+            user={user}
+            onOpenAuth={() => setShowAuthModal(true)}
+            onOpenSettings={() => setShowSettingsModal(true)}
+          />
+        )}
+
+        {activeTool === 'chatbot' && (
+          <ChatbotView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            activeChat={activeChat}
+            chatInput={chatInput}
+            setChatInput={setChatInput}
+            isChatLoading={isChatLoading}
+            chatError={chatError}
+            onSend={handleSendChatMessage}
+            useSearchGrounding={useSearchGrounding}
+            setUseSearchGrounding={setUseSearchGrounding}
+            chatEndRef={chatEndRef}
+          />
+        )}
+
+        {activeTool === 'website' && (
+          <WebsiteGeneratorView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+            triggerToast={triggerToast}
+          />
+        )}
+
+        {activeTool === 'image' && (
+          <ImageGeneratorView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+            triggerToast={triggerToast}
+          />
+        )}
+
+        {activeTool === 'coding' && (
+          <CodingAssistantView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+            triggerToast={triggerToast}
+          />
+        )}
+
+        {activeTool === 'homework' && (
+          <HomeworkAssistantView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+          />
+        )}
+
+        {activeTool === 'translator' && (
+          <TranslatorView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+            voiceRate={voiceRate}
+            triggerToast={triggerToast}
+          />
+        )}
+
+        {activeTool === 'voice' && (
+          <VoiceAssistantView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+            voiceRate={voiceRate}
+          />
+        )}
+
+        {activeTool === 'writing' && (
+          <WritingAssistantView
+            darkMode={darkMode}
+            cardSurface={cardSurface}
+            customApiKey={customApiKey}
+            triggerToast={triggerToast}
+          />
+        )}
+      </main>
+
+      {/* ==================================================================== */}
+      {/* AUTHENTICATION MODAL (LOGIN / REGISTER / GUEST)                      */}
+      {/* ==================================================================== */}
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div
+            className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl ${
+              darkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-lg">
+                    {authMode === 'login' ? 'Sign in to NexusAI' : 'Create NexusAI Account'}
+                  </h3>
+                  <p className="text-xs text-slate-400">Sync your AI history & workspaces securely</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowAuthModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {authError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleEmailAuth} className="space-y-3.5">
+              {authMode === 'register' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    placeholder="Ada Lovelace"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none ${
+                      darkMode
+                        ? 'bg-slate-950 border-slate-800 focus:border-cyan-500'
+                        : 'bg-slate-50 border-slate-300 focus:border-indigo-500'
+                    }`}
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="you@domain.com"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none ${
+                    darkMode
+                      ? 'bg-slate-950 border-slate-800 focus:border-cyan-500'
+                      : 'bg-slate-50 border-slate-300 focus:border-indigo-500'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none ${
+                    darkMode
+                      ? 'bg-slate-950 border-slate-800 focus:border-cyan-500'
+                      : 'bg-slate-50 border-slate-300 focus:border-indigo-500'
+                  }`}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full py-2.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-cyan-500 to-indigo-600 hover:opacity-95 transition disabled:opacity-50"
+              >
+                {authLoading
+                  ? 'Authenticating...'
+                  : authMode === 'login'
+                  ? 'Sign In'
+                  : 'Create Account'}
+              </button>
+            </form>
+
+            <div className="mt-4 pt-4 border-t border-slate-800/60 flex flex-col gap-2.5 text-center">
+              <button
+                onClick={() => {
+                  setAuthMode(authMode === 'login' ? 'register' : 'login');
+                  setAuthError('');
+                }}
+                className="text-xs text-cyan-400 hover:underline"
+              >
+                {authMode === 'login'
+                  ? "Don't have an account? Create one"
+                  : 'Already have an account? Sign in'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleGuestSwitch}
+                className={`w-full py-2 rounded-xl text-xs font-medium border transition ${
+                  darkMode
+                    ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Continue with Instant Cloud Guest Session
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* ACCOUNT & API KEY CONFIGURATION SETTINGS MODAL                       */}
+      {/* ==================================================================== */}
+      {showSettingsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div
+            className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl max-h-[90vh] overflow-y-auto ${
+              darkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800/60">
+              <div className="flex items-center gap-2.5">
+                <Settings className="w-5 h-5 text-cyan-400" />
+                <h3 className="font-bold text-lg">Platform & API Settings</h3>
+              </div>
+              <button
+                onClick={() => setShowSettingsModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-5 mt-5">
+              {/* Account Status */}
+              <div
+                className={`p-4 rounded-xl border ${
+                  darkMode ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs text-slate-400">Active Workspace Identity</div>
+                    <div className="font-semibold text-sm mt-0.5">
+                      {user?.isAnonymous ? 'Cloud Guest Account' : user?.email}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 mt-1">
+                      UID: {user?.uid || 'Initializing...'}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setShowSettingsModal(false);
+                      setShowAuthModal(true);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-400 hover:bg-cyan-500/30"
+                  >
+                    Switch Account
+                  </button>
+                </div>
+              </div>
+
+              {/* Secure API Key Configuration Guide */}
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold mb-1.5">
+                  <Key className="w-4 h-4 text-amber-400" />
+                  <span>Gemini API Key Configuration</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed mb-3">
+                  NexusAI is pre-wired with built-in runtime credentials. If you deploy this platform
+                  externally or want to use your own quota, enter your Google AI Studio key below (kept
+                  strictly in volatile memory and never stored in browser storage).
+                </p>
+                <input
+                  type="password"
+                  value={customApiKey}
+                  onChange={(e) => setCustomApiKey(e.target.value)}
+                  placeholder="AIzaSy... (Optional custom Gemini API key)"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-mono outline-none ${
+                    darkMode
+                      ? 'bg-slate-950 border-slate-800 focus:border-cyan-500'
+                      : 'bg-slate-50 border-slate-300 focus:border-indigo-500'
+                  }`}
+                />
+                <div className="mt-2 p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-[11px] text-cyan-300 space-y-1">
+                  <div className="font-semibold">Production Security Best Practices:</div>
+                  <div>1. Obtain a key from Google AI Studio (aistudio.google.com).</div>
+                  <div>2. Restrict your key by HTTP referrer or route requests through a serverless proxy in production.</div>
+                </div>
+              </div>
+
+              {/* Voice Speed Preference */}
+              <div>
+                <div className="flex items-center justify-between text-xs font-medium mb-1.5">
+                  <span>Voice Speech Rate ({voiceRate.toFixed(1)}x)</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.7"
+                  max="1.5"
+                  step="0.1"
+                  value={voiceRate}
+                  onChange={(e) => setVoiceRate(parseFloat(e.target.value))}
+                  className="w-full accent-cyan-500"
+                />
+              </div>
+
+              {/* Theme Selector */}
+              <div className="flex items-center justify-between pt-2">
+                <span className="text-sm font-medium">Interface Appearance</span>
+                <button
+                  onClick={() => setDarkMode(!darkMode)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition"
+                >
+                  Switch to {darkMode ? 'Daylight Mode' : 'Obsidian Dark Mode'}
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-6 pt-4 border-t border-slate-800/60 flex justify-end">
+              <button
+                onClick={() => {
+                  setShowSettingsModal(false);
+                  triggerToast('Preferences updated', 'success');
+                }}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-gradient-to-r from-cyan-500 to-indigo-600 text-white"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 1. DASHBOARD VIEW COMPONENT
+// ============================================================================
+function DashboardView({
+  darkMode,
+  cardSurface,
+  setActiveTool,
+  omniInput,
+  setOmniInput,
+  onStartOmniChat,
+  chatsCount,
+  user,
+  onOpenAuth,
+  onOpenSettings
+}) {
+  const handleOmniSubmit = (e) => {
+    e.preventDefault();
+    if (!omniInput.trim()) return;
+    const text = omniInput;
+    setOmniInput('');
+    onStartOmniChat(text);
+  };
+
+  return (
+    <div className="flex-1 p-5 sm:p-8 lg:p-10 max-w-7xl mx-auto w-full space-y-8">
+      {/* Hero Banner */}
+      <div className="relative overflow-hidden rounded-3xl p-6 sm:p-10 border border-cyan-500/20 bg-gradient-to-br from-slate-900 via-[#0d1528] to-indigo-950 text-white shadow-2xl">
+        <div className="absolute -top-24 -right-24 w-72 h-72 bg-cyan-500/20 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute -bottom-24 -left-24 w-72 h-72 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="relative z-10 max-w-3xl space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 text-xs font-semibold">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Powered by Gemini 3 Flash & Imagen 3.1 Multimodal Engine</span>
+          </div>
+
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-tight">
+            One Intelligent Workspace for{' '}
+            <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400">
+              Creation, Code & Discovery
+            </span>
+          </h1>
+
+          <p className="text-slate-300 text-sm sm:text-base max-w-2xl leading-relaxed">
+            Converse with context-aware AI, architect full websites with live preview, synthesize
+            studio artwork, debug multi-language codebases, and solve complex academic problems.
+          </p>
+
+          {/* Omni-Prompt Starter Bar */}
+          <form onSubmit={handleOmniSubmit} className="pt-2">
+            <div className="flex flex-col sm:flex-row gap-2.5 p-2 rounded-2xl bg-slate-950/90 border border-slate-700/80 focus-within:border-cyan-400 shadow-xl">
+              <input
+                type="text"
+                value={omniInput}
+                onChange={(e) => setOmniInput(e.target.value)}
+                placeholder="Ask NexusAI anything, or start a new intelligent thread..."
+                className="flex-1 bg-transparent px-3.5 py-2.5 text-sm text-white placeholder-slate-400 outline-none"
+              />
+              <button
+                type="submit"
+                className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white transition shrink-0"
+              >
+                <span>Launch Chat</span>
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+
+          {/* Quick Prompt Pills */}
+          <div className="flex flex-wrap gap-2 pt-1">
+            {[
+              'Explain quantum computing simply',
+              'Build a SaaS pricing component in React',
+              'Draft a product launch announcement'
+            ].map((sample, idx) => (
+              <button
+                key={idx}
+                onClick={() => onStartOmniChat(sample)}
+                className="text-xs px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 transition"
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Telemetry & Account Status Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className={`p-4 rounded-2xl border flex items-center justify-between ${cardSurface}`}>
+          <div>
+            <div className="text-xs text-slate-400">Active AI Engines</div>
+            <div className="text-xl font-bold mt-0.5">8 Specialized Studios</div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-cyan-500/15 flex items-center justify-center text-cyan-400">
+            <Layers className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className={`p-4 rounded-2xl border flex items-center justify-between ${cardSurface}`}>
+          <div>
+            <div className="text-xs text-slate-400">Saved Conversations</div>
+            <div className="text-xl font-bold mt-0.5">{chatsCount} Cloud Threads</div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-indigo-500/15 flex items-center justify-center text-indigo-400">
+            <MessageSquare className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div
+          onClick={user?.isAnonymous ? onOpenAuth : onOpenSettings}
+          className={`p-4 rounded-2xl border flex items-center justify-between cursor-pointer hover:border-cyan-500/40 transition ${cardSurface}`}
+        >
+          <div>
+            <div className="text-xs text-slate-400">Account & API Status</div>
+            <div className="text-sm font-bold mt-1 flex items-center gap-1.5 text-emerald-400">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{user?.isAnonymous ? 'Guest Cloud Sync' : 'Verified Profile'}</span>
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-400">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      {/* All AI Tools Grid */}
+      <div>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-xl font-bold tracking-tight">AI Studios & Specialized Tools</h2>
+          <span className="text-xs text-slate-400">Select a workspace to begin</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {AI_TOOLS.filter((t) => t.id !== 'dashboard').map((tool) => {
+            const Icon = tool.icon;
+            return (
+              <div
+                key={tool.id}
+                onClick={() => setActiveTool(tool.id)}
+                className={`group p-5 rounded-2xl border cursor-pointer transition-all duration-200 hover:-translate-y-1 hover:border-cyan-500/50 flex flex-col justify-between ${cardSurface}`}
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div
+                      className={`w-11 h-11 rounded-xl bg-gradient-to-br ${tool.color} flex items-center justify-center text-white shadow-lg`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full ${
+                        darkMode ? 'bg-slate-800 text-cyan-400' : 'bg-slate-100 text-indigo-600'
+                      }`}
+                    >
+                      {tool.badge}
+                    </span>
+                  </div>
+                  <h3 className="font-bold text-base group-hover:text-cyan-400 transition">
+                    {tool.name}
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                    {tool.description}
+                  </p>
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-slate-800/30 flex items-center justify-between text-xs font-semibold text-cyan-500">
+                  <span>Open Studio</span>
+                  <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 2. INTELLIGENT AI CHATBOT VIEW
+// ============================================================================
+function ChatbotView({
+  darkMode,
+  cardSurface,
+  activeChat,
+  chatInput,
+  setChatInput,
+  isChatLoading,
+  chatError,
+  onSend,
+  useSearchGrounding,
+  setUseSearchGrounding,
+  chatEndRef
+}) {
+  const messages = activeChat?.messages || [];
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      onSend();
+    }
+  };
+
+  return (
+    <div className="flex-1 flex flex-col h-[calc(100vh-56px)] md:h-screen max-w-5xl mx-auto w-full">
+      {/* Top Chat Header */}
+      <div
+        className={`px-5 py-3.5 border-b flex items-center justify-between ${
+          darkMode ? 'border-slate-800/80' : 'border-slate-200'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white shrink-0">
+            <MessageSquare className="w-4 h-4" />
+          </div>
+          <div className="truncate">
+            <h2 className="font-bold text-sm sm:text-base truncate">
+              {activeChat?.title || 'New Intelligent Conversation'}
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Context Memory Active • Multi-language Ready
+            </p>
+          </div>
+        </div>
+
+        {/* Google Search Grounding Toggle */}
+        <button
+          onClick={() => setUseSearchGrounding(!useSearchGrounding)}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition ${
+            useSearchGrounding
+              ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-400'
+              : darkMode
+              ? 'bg-slate-900 border-slate-800 text-slate-400'
+              : 'bg-slate-100 border-slate-200 text-slate-600'
+          }`}
+          title="Enable real-time Google Search web grounding"
+        >
+          <Globe className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Web Search:</span>
+          <span>{useSearchGrounding ? 'ON' : 'OFF'}</span>
+        </button>
+      </div>
+
+      {/* Messages Feed */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 py-12">
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-indigo-600/20 border border-cyan-500/30 flex items-center justify-center">
+              <Sparkles className="w-8 h-8 text-cyan-400" />
+            </div>
+            <h3 className="text-xl font-bold">How can NexusAI assist you today?</h3>
+            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              Ask complex technical questions, brainstorm architectures, analyze topics in any
+              language, or enable Web Search for live information.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full pt-2">
+              {[
+                'Compare microservices vs modular monoliths',
+                'Write a Python async web scraper example',
+                'Explain Einstein’s general relativity intuitively',
+                'Help me plan a 7-day itinerary in Tokyo'
+              ].map((starter, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => onSend(starter)}
+                  className={`p-3 rounded-xl border text-left text-xs transition hover:border-cyan-500/50 ${cardSurface}`}
+                >
+                  {starter}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            return (
+              <div
+                key={msg.id}
+                className={`flex gap-3 sm:gap-4 ${isUser ? 'justify-end' : 'justify-start'}`}
+              >
+                {!isUser && (
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shrink-0 mt-1 shadow-md">
+                    <Cpu className="w-4 h-4" />
+                  </div>
+                )}
+
+                <div
+                  className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-4 py-3.5 ${
+                    isUser
+                      ? 'bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-lg'
+                      : `${cardSurface} border`
+                  }`}
+                >
+                  {isUser ? (
+                    <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                  ) : (
+                    <MarkdownRenderer content={msg.content} darkMode={darkMode} />
+                  )}
+                </div>
+
+                {isUser && (
+                  <div className="w-8 h-8 rounded-xl bg-slate-700 flex items-center justify-center text-white shrink-0 mt-1">
+                    <User className="w-4 h-4" />
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+
+        {isChatLoading && (
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white animate-pulse">
+              <Cpu className="w-4 h-4" />
+            </div>
+            <div className={`px-4 py-3 rounded-2xl border flex items-center gap-2 ${cardSurface}`}>
+              <RefreshCw className="w-4 h-4 text-cyan-400 animate-spin" />
+              <span className="text-xs text-slate-400">NexusAI is synthesizing response...</span>
+            </div>
+          </div>
+        )}
+
+        {chatError && (
+          <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{chatError}</span>
+          </div>
+        )}
+
+        <div ref={chatEndRef} />
+      </div>
+
+      {/* Bottom Input Composer */}
+      <div className="p-4 border-t border-slate-800/50">
+        <div
+          className={`flex items-end gap-2 p-2.5 rounded-2xl border transition focus-within:border-cyan-500 ${cardSurface}`}
+        >
+          <textarea
+            rows={1}
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Message NexusAI... (Press Enter to send, Shift+Enter for new line)"
+            className="flex-1 bg-transparent px-2 py-1.5 text-sm outline-none resize-none max-h-36"
+          />
+          <button
+            onClick={() => onSend()}
+            disabled={isChatLoading || !chatInput.trim()}
+            className="p-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white hover:opacity-90 disabled:opacity-40 transition shrink-0"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 3. AI WEBSITE GENERATOR VIEW (LIVE PREVIEW + CODE EDITOR + EXPORT)
+// ============================================================================
+function WebsiteGeneratorView({ darkMode, cardSurface, customApiKey, triggerToast }) {
+  const [prompt, setPrompt] = useState('');
+  const [generatedCode, setGeneratedCode] = useState(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexusAI Preview</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-white min-h-screen flex items-center justify-center p-6">
+  <div class="max-w-xl text-center space-y-4">
+    <span class="px-3 py-1 rounded-full text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+      AI Website Architect Ready
+    </span>
+    <h1 class="text-4xl font-extrabold tracking-tight">Describe your website above</h1>
+    <p class="text-slate-400 text-sm">
+      NexusAI will generate clean, responsive HTML5, Tailwind CSS, and interactive JavaScript with instant live preview.
+    </p>
+  </div>
+</body>
+</html>`);
+  const [activeTab, setActiveTab] = useState('preview'); // 'preview' | 'code'
+  const [viewport, setViewport] = useState('desktop'); // 'desktop' | 'tablet' | 'mobile'
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleGenerateSite = async (e) => {
+    e.preventDefault();
+    if (!prompt.trim() || loading) return;
+    setLoading(true);
+    setError('');
+
+    try {
+      const systemInstruction = `You are an elite frontend web architect and UI/UX designer.
+Generate a complete, single-file, responsive HTML5 document using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"></script>) and clean vanilla JavaScript for interactivity.
+Rules:
+- Output ONLY raw, valid HTML starting with <!DOCTYPE html> and ending with </html>.
+- Do NOT wrap the output in markdown fences (\`\`\`html) or include explanations.
+- Use modern gradients, Lucide or inline SVG icons, responsive grids, smooth hover transitions, and realistic copy.`;
+
+      const rawResponse = await callGeminiText({
+        prompt: `Build a complete, modern, interactive website for: ${prompt}`,
+        systemInstruction,
+        customApiKey
+      });
+
+      // Strip accidental markdown fences if present
+      const cleaned = rawResponse
+        .replace(/^```html\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+
+      setGeneratedCode(cleaned);
+      setActiveTab('preview');
+      triggerToast('Website generated & rendered!', 'success');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDownloadHtml = () => {
+    const blob = new Blob([generatedCode], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nexusai-generated-site.html';
+    a.click();
+    URL.revokeObjectURL(url);
+    triggerToast('Downloaded index.html', 'success');
+  };
+
+  const handleCopyHtml = () => {
+    navigator.clipboard.writeText(generatedCode);
+    triggerToast('HTML/CSS/JS copied to clipboard', 'success');
+  };
+
+  const iframeWidthClass =
+    viewport === 'mobile'
+      ? 'w-[375px]'
+      : viewport === 'tablet'
+      ? 'w-[768px]'
+      : 'w-full';
+
+  return (
+    <div className="flex-1 flex flex-col h-[calc(100vh-56px)] md:h-screen p-4 sm:p-6 gap-4 max-w-7xl mx-auto w-full">
+      {/* Header & Prompt Controls */}
+      <div className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-base">AI Website Generator</h2>
+              <p className="text-xs text-slate-400">
+                Describe any landing page, portfolio, or web app for instant code & live preview
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleCopyHtml}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-700/60 hover:border-cyan-500/50 transition"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy Code</span>
+            </button>
+            <button
+              onClick={handleDownloadHtml}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export HTML</span>
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleGenerateSite} className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="text"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="e.g., A futuristic AI cybersecurity SaaS landing page with pricing cards, dark theme, and interactive FAQ..."
+            className={`flex-1 px-4 py-2.5 rounded-xl border text-sm outline-none ${
+              darkMode
+                ? 'bg-slate-950 border-slate-800 focus:border-emerald-500'
+                : 'bg-slate-50 border-slate-300 focus:border-emerald-500'
+            }`}
+          />
+          <button
+            type="submit"
+            disabled={loading || !prompt.trim()}
+            className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-95 disabled:opacity-50 transition shrink-0"
+          >
+            {loading ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Generating Image...</span>
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>Building Site...</span>
               </>
             ) : (
               <>
-                <Sparkles className="w-4 h-4" />
-                <span>Generate Image</span>
+                <Wand2 className="w-4 h-4" />
+                <span>Generate Website</span>
               </>
             )}
           </button>
         </form>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="text-xs text-rose-400 flex items-center gap-1.5">
+            <AlertCircle className="w-4 h-4" />
             <span>{error}</span>
           </div>
         )}
       </div>
 
-      {/* Right Gallery */}
-      <div className="flex-1 p-5 overflow-y-auto">
-        {gallery.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-fuchsia-500/20 to-pink-500/20 border border-fuchsia-500/30 flex items-center justify-center mb-4">
-              <ImageIcon className="w-8 h-8 text-fuchsia-400" />
+      {/* Workspace Toolbar (Preview vs Code + Responsive Viewport Toggles) */}
+      <div className="flex-1 flex flex-col rounded-2xl border border-slate-800/80 overflow-hidden bg-slate-950">
+        <div className="flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-slate-800">
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setActiveTab('preview')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'preview'
+                  ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Live Preview</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('code')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'code'
+                  ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <FileCode className="w-3.5 h-3.5" />
+              <span>Live Code Editor</span>
+            </button>
+          </div>
+
+          {activeTab === 'preview' && (
+            <div className="hidden sm:flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+              <button
+                onClick={() => setViewport('desktop')}
+                className={`p-1.5 rounded ${
+                  viewport === 'desktop' ? 'bg-slate-800 text-cyan-400' : 'text-slate-400'
+                }`}
+                title="Desktop View"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setViewport('tablet')}
+                className={`p-1.5 rounded ${
+                  viewport === 'tablet' ? 'bg-slate-800 text-cyan-400' : 'text-slate-400'
+                }`}
+                title="Tablet View"
+              >
+                <Tablet className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setViewport('mobile')}
+                className={`p-1.5 rounded ${
+                  viewport === 'mobile' ? 'bg-slate-800 text-cyan-400' : 'text-slate-400'
+                }`}
+                title="Mobile View"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <h3 className="text-lg font-bold mb-1">Your Generated Gallery is Empty</h3>
-            <p className={`text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Enter a prompt on the left to generate high-resolution images and save them locally.
+          )}
+        </div>
+
+        {/* Content Pane */}
+        <div className="flex-1 overflow-auto flex justify-center bg-[#070a12]">
+          {activeTab === 'preview' ? (
+            <iframe
+              title="Live Website Preview"
+              srcDoc={generatedCode}
+              sandbox="allow-scripts"
+              className={`h-full bg-white transition-all duration-300 ${iframeWidthClass}`}
+            />
+          ) : (
+            <textarea
+              value={generatedCode}
+              onChange={(e) => setGeneratedCode(e.target.value)}
+              spellCheck={false}
+              className="w-full h-full p-4 bg-[#070a12] text-emerald-300 font-mono text-xs sm:text-sm outline-none resize-none leading-relaxed"
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 4. AI IMAGE GENERATOR STUDIO (GEMINI 3.1 FLASH IMAGE)
+// ============================================================================
+const ART_STYLES = [
+  { id: 'none', label: 'Natural / Auto', suffix: '' },
+  {
+    id: 'photorealistic',
+    label: 'Photorealistic 8K',
+    suffix: ', ultra-realistic photography, 85mm lens, volumetric lighting, 8k resolution'
+  },
+  {
+    id: 'cyberpunk',
+    label: 'Cyberpunk Neon',
+    suffix: ', futuristic cyberpunk city aesthetic, neon cyan and magenta lighting, rain reflections, high detail'
+  },
+  {
+    id: '3d',
+    label: '3D Octane Render',
+    suffix: ', stylized 3D render, Unreal Engine 5, global illumination, smooth glossy textures'
+  },
+  {
+    id: 'anime',
+    label: 'Studio Anime',
+    suffix: ', vibrant modern anime illustration, Makoto Shinkai inspired sky, crisp lineart'
+  },
+  {
+    id: 'oil',
+    label: 'Classical Oil Painting',
+    suffix: ', rich classical oil painting on canvas, expressive brushwork, dramatic chiaroscuro'
+  },
+  {
+    id: 'vector',
+    label: 'Minimalist Vector',
+    suffix: ', clean modern vector illustration, flat geometric shapes, vibrant SaaS brand palette'
+  }
+];
+
+function ImageGeneratorView({ darkMode, cardSurface, customApiKey, triggerToast }) {
+  const [prompt, setPrompt] = useState('');
+  const [selectedStyle, setSelectedStyle] = useState('photorealistic');
+  const [aspectRatio, setAspectRatio] = useState('1:1');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [gallery, setGallery] = useState([]);
+
+  const handleGenerateImage = async (e) => {
+    e.preventDefault();
+    if (!prompt.trim() || loading) return;
+    setLoading(true);
+    setError('');
+
+    try {
+      const styleObj = ART_STYLES.find((s) => s.id === selectedStyle);
+      const fullPrompt = `${prompt.trim()}${styleObj?.suffix || ''}`;
+
+      const imageUrl = await callGeminiImage({
+        prompt: fullPrompt,
+        aspectRatio,
+        customApiKey
+      });
+
+      const newItem = {
+        id: crypto.randomUUID(),
+        url: imageUrl,
+        prompt: prompt.trim(),
+        style: styleObj?.label || 'Natural',
+        aspectRatio,
+        createdAt: new Date().toLocaleTimeString()
+      };
+
+      setGallery((prev) => [newItem, ...prev]);
+      triggerToast('Image synthesized successfully!', 'success');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const downloadImage = (dataUrl, idx) => {
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `nexusai-art-${idx + 1}.png`;
+    a.click();
+    triggerToast('Downloading high-res PNG...', 'success');
+  };
+
+  return (
+    <div className="flex-1 p-5 sm:p-8 max-w-7xl mx-auto w-full space-y-6">
+      <div className={`p-6 rounded-2xl border space-y-5 ${cardSurface}`}>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 flex items-center justify-center text-white shadow-lg">
+            <ImageIcon className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-bold text-lg">AI Image Synthesis Studio</h2>
+            <p className="text-xs text-slate-400">
+              Generate high-definition visuals powered by Gemini 3.1 Flash Image
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleGenerateImage} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-400 mb-1.5">
+              Visual Prompt Description
+            </label>
+            <textarea
+              rows={2}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder="Describe the scene, subject, lighting, and atmosphere in detail..."
+              className={`w-full p-3.5 rounded-xl border text-sm outline-none resize-none ${
+                darkMode
+                  ? 'bg-slate-950 border-slate-800 focus:border-pink-500'
+                  : 'bg-slate-50 border-slate-300 focus:border-pink-500'
+              }`}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Art Style Presets */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-400 mb-1.5">
+                Artistic Style Preset
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {ART_STYLES.map((style) => (
+                  <button
+                    type="button"
+                    key={style.id}
+                    onClick={() => setSelectedStyle(style.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+                      selectedStyle === style.id
+                        ? 'bg-pink-500/20 border-pink-500 text-pink-400'
+                        : darkMode
+                        ? 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                        : 'bg-slate-100 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {style.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Aspect Ratio & Submit */}
+            <div className="flex flex-col justify-between gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-400 mb-1.5">
+                  Aspect Ratio
+                </label>
+                <div className="flex gap-2">
+                  {['1:1', '16:9', '9:16', '4:3'].map((ratio) => (
+                    <button
+                      type="button"
+                      key={ratio}
+                      onClick={() => setAspectRatio(ratio)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                        aspectRatio === ratio
+                          ? 'bg-cyan-500/20 border-cyan-500 text-cyan-400'
+                          : darkMode
+                          ? 'bg-slate-950 border-slate-800 text-slate-400'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {ratio}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || !prompt.trim()}
+                className="w-full py-3 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-pink-500 to-rose-600 hover:opacity-95 disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-pink-500/20 transition"
+              >
+                {loading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Rendering High-Res Image...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>Generate Artwork</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </form>
+
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Generated Gallery */}
+      <div>
+        <h3 className="font-bold text-base mb-4">Generated Session Gallery ({gallery.length})</h3>
+        {gallery.length === 0 ? (
+          <div
+            className={`p-12 rounded-2xl border border-dashed text-center space-y-2 ${cardSurface}`}
+          >
+            <ImageIcon className="w-10 h-10 text-slate-500 mx-auto" />
+            <p className="text-sm font-medium text-slate-400">No images generated yet</p>
+            <p className="text-xs text-slate-500">
+              Enter a prompt above and choose an art style to create your first image.
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {gallery.map((item) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {gallery.map((item, idx) => (
               <div
                 key={item.id}
-                className={`rounded-2xl border overflow-hidden flex flex-col ${
-                  isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-                }`}
+                className={`rounded-2xl border overflow-hidden flex flex-col justify-between group ${cardSurface}`}
               >
-                <div className="relative bg-slate-950 flex items-center justify-center min-h-[240px]">
-                  <img src={item.url} alt={item.prompt} className="w-full h-64 object-cover" />
+                <div className="relative overflow-hidden bg-slate-950 aspect-square flex items-center justify-center">
+                  <img
+                    src={item.url}
+                    alt={item.prompt}
+                    className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-500"
+                  />
                   <button
-                    onClick={() => handleDownloadImage(item)}
-                    className="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-white text-xs font-medium flex items-center gap-1.5 border border-white/15 backdrop-blur-sm transition-colors"
+                    onClick={() => downloadImage(item.url, idx)}
+                    className="absolute bottom-3 right-3 p-2.5 rounded-xl bg-slate-900/90 text-white hover:bg-pink-600 transition shadow-lg"
+                    title="Download PNG"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Save</span>
+                    <Download className="w-4 h-4" />
                   </button>
                 </div>
-                <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
-                  <p className="text-xs line-clamp-2 font-medium">{item.prompt}</p>
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>
-                      {item.style} • {item.aspectRatio}
-                    </span>
-                    <span>{item.createdAt}</span>
+                <div className="p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-pink-400 font-semibold">
+                    <span>{item.style}</span>
+                    <span>{item.aspectRatio}</span>
                   </div>
+                  <p className="text-xs text-slate-300 line-clamp-2">{item.prompt}</p>
                 </div>
               </div>
             ))}
@@ -198,1566 +2334,849 @@
 }
 
 // ============================================================================
-// 5. AI CODING ASSISTANT WORKSPACE
+// 5. AI CODING ASSISTANT VIEW
 // ============================================================================
-function CodingAssistantView({ isDark, apiKey, initialPrompt = '' }) {
+function CodingAssistantView({ darkMode, cardSurface, customApiKey }) {
   const [language, setLanguage] = useState('Python');
-  const [action, setAction] = useState('Write & Explain');
-  const [prompt, setPrompt] = useState(initialPrompt);
+  const [action, setAction] = useState('Write Code');
   const [codeInput, setCodeInput] = useState('');
   const [output, setOutput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (initialPrompt) setPrompt(initialPrompt);
-  }, [initialPrompt]);
-
-  const languages = ['Python', 'JavaScript', 'TypeScript', 'HTML/CSS', 'Java', 'C++', 'C#', 'Go', 'Rust', 'SQL'];
-  const actions = ['Write & Explain', 'Debug & Fix', 'Refactor & Optimize', 'Code Review'];
-
-  const handleRun = async (e) => {
-    e?.preventDefault();
-    if ((!prompt.trim() && !codeInput.trim()) || isLoading) return;
-    setIsLoading(true);
+  const handleRunCodeAI = async (e) => {
+    e.preventDefault();
+    if (!codeInput.trim() || loading) return;
+    setLoading(true);
     setError('');
+
     try {
-      const systemInstruction = `You are a Senior Software Engineer and Coding Mentor.
-Target Language: ${language}.
-Task Mode: ${action}.
-Provide clear, well-structured, production-ready code inside markdown code blocks with the language tag, followed by concise explanations, complexity/edge-case notes, and actionable fixes when debugging.`;
+      const systemInstruction = `You are a Principal Software Engineer specializing in ${language}.
+The user wants you to perform the action: "${action}".
+Provide clean, idiomatic, production-ready code wrapped in properly tagged markdown code blocks (\`\`\`${language.toLowerCase()}), followed by a concise breakdown of logic, time/space complexity, and edge cases.`;
 
-      const combinedInput = [
-        prompt.trim() ? `Requirement / Question:\n${prompt.trim()}` : '',
-        codeInput.trim() ? `Code:\n\`\`\`${language.toLowerCase()}\n${codeInput.trim()}\n\`\`\`` : ''
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      const res = await generateGeminiText({
-        contents: [{ role: 'user', parts: [{ text: combinedInput }] }],
+      const result = await callGeminiText({
+        prompt: `Language: ${language}\nTask Mode: ${action}\n\nInput / Specification:\n${codeInput}`,
         systemInstruction,
-        apiKey,
-        temperature: 0.3
+        customApiKey
       });
-      setOutput(res);
+
+      setOutput(result);
     } catch (err) {
       setError(err.message);
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-full overflow-hidden">
-      <div
-        className={`w-full lg:w-[430px] shrink-0 border-b lg:border-b-0 lg:border-r p-5 flex flex-col gap-4 overflow-y-auto ${
-          isDark ? 'border-slate-800 bg-slate-900/50' : 'border-slate-200 bg-white'
-        }`}
-      >
-        <div>
-          <div className="flex items-center gap-2 text-amber-500 font-semibold text-xs uppercase tracking-wider mb-1">
-            <Code2 className="w-4 h-4" />
-            <span>AI Coding Assistant</span>
+    <div className="flex-1 p-5 sm:p-8 max-w-6xl mx-auto w-full space-y-6">
+      <div className={`p-6 rounded-2xl border space-y-4 ${cardSurface}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white">
+              <Code2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-lg">AI Code Architect & Debugger</h2>
+              <p className="text-xs text-slate-400">
+                Write, debug, optimize, and explain algorithms across 8+ programming languages
+              </p>
+            </div>
           </div>
-          <h2 className="text-lg font-bold">Write, Debug & Optimize</h2>
-        </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-1">Language</label>
+          <div className="flex flex-wrap gap-2">
             <select
               value={language}
               onChange={(e) => setLanguage(e.target.value)}
-              className={`w-full rounded-xl px-3 py-2 text-xs font-medium border focus:outline-none ${
-                isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${
+                darkMode ? 'bg-slate-950 border-slate-800 text-amber-400' : 'bg-slate-100 border-slate-300'
               }`}
             >
-              {languages.map((lang) => (
-                <option key={lang} value={lang}>
-                  {lang}
-                </option>
-              ))}
+              {['Python', 'JavaScript', 'TypeScript', 'HTML/CSS', 'Java', 'C++', 'Rust', 'SQL'].map(
+                (lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                )
+              )}
             </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-1">Mode</label>
+
             <select
               value={action}
               onChange={(e) => setAction(e.target.value)}
-              className={`w-full rounded-xl px-3 py-2 text-xs font-medium border focus:outline-none ${
-                isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${
+                darkMode ? 'bg-slate-950 border-slate-800 text-cyan-400' : 'bg-slate-100 border-slate-300'
               }`}
             >
-              {actions.map((act) => (
-                <option key={act} value={act}>
-                  {act}
-                </option>
-              ))}
+              {['Write Code', 'Debug & Fix', 'Explain Line-by-Line', 'Optimize & Refactor'].map(
+                (act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                )
+              )}
             </select>
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-400 mb-1">Task / Error Description</label>
+        <form onSubmit={handleRunCodeAI} className="space-y-3">
           <textarea
-            rows={3}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe what you want to build or explain the bug/error..."
-            className={`w-full rounded-xl p-3 text-sm border resize-none focus:outline-none focus:border-amber-500 ${
-              isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-            }`}
-          />
-        </div>
-
-        <div className="flex-1 flex flex-col min-h-[140px]">
-          <label className="block text-xs font-semibold text-slate-400 mb-1">Paste Existing Code (Optional)</label>
-          <textarea
+            rows={6}
             value={codeInput}
             onChange={(e) => setCodeInput(e.target.value)}
-            spellCheck={false}
-            placeholder="// Paste your code snippet here..."
-            className="flex-1 w-full rounded-xl p-3 bg-slate-950 text-amber-200 border border-slate-800 font-mono text-xs resize-none focus:outline-none focus:border-amber-500"
+            placeholder={
+              action === 'Write Code'
+                ? `Describe the ${language} function, class, or algorithm you need...`
+                : `Paste your ${language} code here to ${action.toLowerCase()}...`
+            }
+            className={`w-full p-4 rounded-xl border font-mono text-xs sm:text-sm outline-none resize-y ${
+              darkMode
+                ? 'bg-[#070a12] border-slate-800 text-slate-100 focus:border-amber-500'
+                : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-amber-500'
+            }`}
           />
-        </div>
 
-        <button
-          onClick={handleRun}
-          disabled={(!prompt.trim() && !codeInput.trim()) || isLoading}
-          className="w-full py-3 px-4 rounded-xl font-semibold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all"
-        >
-          {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Terminal className="w-4 h-4" />}
-          <span>{isLoading ? 'Analyzing...' : `Run ${action}`}</span>
-        </button>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={loading || !codeInput.trim()}
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 disabled:opacity-50 transition"
+            >
+              {loading ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Processing Code...</span>
+                </>
+              ) : (
+                <>
+                  <Terminal className="w-4 h-4" />
+                  <span>Execute {action}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">{error}</div>
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs">
+            {error}
+          </div>
         )}
       </div>
 
-      <div className="flex-1 p-5 overflow-y-auto">
-        {output ? (
-          <div
-            className={`p-5 rounded-2xl border ${
-              isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-            }`}
-          >
-            <FormattedContent content={output} isDark={isDark} />
+      {output && (
+        <div className={`p-6 rounded-2xl border ${cardSurface}`}>
+          <div className="text-xs font-bold uppercase tracking-wider text-amber-400 mb-3">
+            AI Engineering Output
           </div>
-        ) : (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-            <Terminal className="w-10 h-10 text-amber-500/70 mb-3" />
-            <h3 className="text-base font-bold">Ready for Code</h3>
-            <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Generate algorithms, fix bugs, or refactor existing code with clear explanations.
-            </p>
-          </div>
-        )}
-      </div>
+          <MarkdownRenderer content={output} darkMode={darkMode} />
+        </div>
+      )}
     </div>
   );
 }
 
 // ============================================================================
-// 6. AI HOMEWORK ASSISTANT WORKSPACE
+// 6. AI HOMEWORK & STEP-BY-STEP TUTOR VIEW
 // ============================================================================
-function HomeworkAssistantView({ isDark, apiKey, initialPrompt = '' }) {
+function HomeworkAssistantView({ darkMode, cardSurface, customApiKey }) {
   const [subject, setSubject] = useState('Mathematics');
-  const [level, setLevel] = useState('High School / University');
-  const [question, setQuestion] = useState(initialPrompt);
+  const [question, setQuestion] = useState('');
   const [solution, setSolution] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (initialPrompt) setQuestion(initialPrompt);
-  }, [initialPrompt]);
-
-  const subjects = ['Mathematics', 'Physics', 'Chemistry', 'Biology', 'Computer Science', 'Languages', 'History'];
-  const levels = ['Middle School', 'High School / University', 'Advanced'];
-
   const handleSolve = async (e) => {
-    e?.preventDefault();
-    if (!question.trim() || isLoading) return;
-    setIsLoading(true);
+    e.preventDefault();
+    if (!question.trim() || loading) return;
+    setLoading(true);
     setError('');
-    try {
-      const systemInstruction = `You are an expert academic tutor specializing in ${subject} at the ${level} level.
-Explain the solution clearly step-by-step:
-1. Identify given information and what is being asked.
-2. State relevant formulas, rules, or concepts.
-3. Show each calculation/reasoning step clearly.
-4. Highlight the final answer and add a quick conceptual takeaway or check.`;
 
-      const res = await generateGeminiText({
-        contents: [{ role: 'user', parts: [{ text: question.trim() }] }],
+    try {
+      const systemInstruction = `You are an expert, patient academic tutor specializing in ${subject}.
+Break down every problem into:
+1. **Core Concept & Formulas**
+2. **Step-by-Step Derivation / Reasoning**
+3. **Final Verified Answer**
+Use clear formatting so a student truly understands how to solve similar problems independently.`;
+
+      const result = await callGeminiText({
+        prompt: `Subject: ${subject}\nProblem / Question:\n${question}`,
         systemInstruction,
-        apiKey,
-        temperature: 0.3
+        customApiKey
       });
-      setSolution(res);
+
+      setSolution(result);
     } catch (err) {
       setError(err.message);
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-full overflow-hidden">
-      <div
-        className={`w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r p-5 flex flex-col gap-4 overflow-y-auto ${
-          isDark ? 'border-slate-800 bg-slate-900/50' : 'border-slate-200 bg-white'
-        }`}
-      >
-        <div>
-          <div className="flex items-center gap-2 text-violet-500 font-semibold text-xs uppercase tracking-wider mb-1">
-            <GraduationCap className="w-4 h-4" />
-            <span>AI Homework Tutor</span>
+    <div className="flex-1 p-5 sm:p-8 max-w-5xl mx-auto w-full space-y-6">
+      <div className={`p-6 rounded-2xl border space-y-4 ${cardSurface}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600 flex items-center justify-center text-white">
+              <GraduationCap className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-lg">AI Step-by-Step Academic Tutor</h2>
+              <p className="text-xs text-slate-400">
+                Detailed explanations, formulas, and solutions across STEM & Humanities
+              </p>
+            </div>
           </div>
-          <h2 className="text-lg font-bold">Step-by-Step Solutions</h2>
-        </div>
 
-        <div className="grid grid-cols-1 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-1">Subject</label>
-            <select
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              className={`w-full rounded-xl px-3 py-2 text-xs font-medium border focus:outline-none ${
-                isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-              }`}
-            >
-              {subjects.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-1">Academic Level</label>
-            <select
-              value={level}
-              onChange={(e) => setLevel(e.target.value)}
-              className={`w-full rounded-xl px-3 py-2 text-xs font-medium border focus:outline-none ${
-                isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-              }`}
-            >
-              {levels.map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap gap-1.5">
+            {['Mathematics', 'Physics', 'Chemistry', 'Biology', 'Literature', 'History', 'Languages'].map(
+              (subj) => (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => setSubject(subj)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                    subject === subj
+                      ? 'bg-violet-500/20 border-violet-500 text-violet-400'
+                      : darkMode
+                      ? 'bg-slate-950 border-slate-800 text-slate-400'
+                      : 'bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {subj}
+                </button>
+              )
+            )}
           </div>
         </div>
 
-        <textarea
-          rows={6}
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Paste your homework problem, equation, or study question..."
-          className={`w-full rounded-xl p-3 text-sm border resize-none focus:outline-none focus:border-violet-500 ${
-            isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-          }`}
-        />
+        <form onSubmit={handleSolve} className="space-y-3">
+          <textarea
+            rows={4}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder={`Enter your ${subject} equation, word problem, or concept question...`}
+            className={`w-full p-4 rounded-xl border text-sm outline-none resize-y ${
+              darkMode
+                ? 'bg-slate-950 border-slate-800 focus:border-violet-500'
+                : 'bg-slate-50 border-slate-300 focus:border-violet-500'
+            }`}
+          />
 
-        <button
-          onClick={handleSolve}
-          disabled={!question.trim() || isLoading}
-          className="w-full py-3 px-4 rounded-xl font-semibold text-white bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-violet-500/20 transition-all"
-        >
-          {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <BookOpen className="w-4 h-4" />}
-          <span>{isLoading ? 'Solving...' : 'Solve Step-by-Step'}</span>
-        </button>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={loading || !question.trim()}
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-violet-500 to-fuchsia-600 hover:opacity-95 disabled:opacity-50 transition"
+            >
+              {loading ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Solving Step-by-Step...</span>
+                </>
+              ) : (
+                <>
+                  <BookOpen className="w-4 h-4" />
+                  <span>Solve & Explain</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">{error}</div>
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs">
+            {error}
+          </div>
         )}
       </div>
 
-      <div className="flex-1 p-5 overflow-y-auto">
-        {solution ? (
-          <div
-            className={`p-5 rounded-2xl border ${
-              isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-            }`}
-          >
-            <FormattedContent content={solution} isDark={isDark} />
+      {solution && (
+        <div className={`p-6 rounded-2xl border ${cardSurface}`}>
+          <div className="text-xs font-bold uppercase tracking-wider text-violet-400 mb-3">
+            Step-by-Step Solution ({subject})
           </div>
-        ) : (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-            <GraduationCap className="w-10 h-10 text-violet-500/70 mb-3" />
-            <h3 className="text-base font-bold">Clear Step-by-Step Explanations</h3>
-            <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Enter a math equation, physics problem, chemistry reaction, or language question to begin.
-            </p>
-          </div>
-        )}
-      </div>
+          <MarkdownRenderer content={solution} darkMode={darkMode} />
+        </div>
+      )}
     </div>
   );
 }
 
 // ============================================================================
-// 7. AI NEURAL TRANSLATOR WORKSPACE
+// 7. NEURAL AI TRANSLATOR VIEW (RTL ARABIC SUPPORT + TTS AUDIO)
 // ============================================================================
-function TranslatorView({ isDark, apiKey }) {
-  const [sourceLang, setSourceLang] = useState('Auto Detect');
+const LANGUAGES = [
+  { code: 'English', label: 'English', speechLang: 'en-US', rtl: false },
+  { code: 'Arabic', label: 'العربية (Arabic)', speechLang: 'ar-SA', rtl: true },
+  { code: 'French', label: 'Français (French)', speechLang: 'fr-FR', rtl: false },
+  { code: 'Spanish', label: 'Español (Spanish)', speechLang: 'es-ES', rtl: false },
+  { code: 'German', label: 'Deutsch (German)', speechLang: 'de-DE', rtl: false },
+  { code: 'Japanese', label: '日本語 (Japanese)', speechLang: 'ja-JP', rtl: false },
+  { code: 'Chinese', label: '中文 (Chinese)', speechLang: 'zh-CN', rtl: false }
+];
+
+function TranslatorView({ darkMode, cardSurface, customApiKey, voiceRate, triggerToast }) {
+  const [sourceLang, setSourceLang] = useState('English');
   const [targetLang, setTargetLang] = useState('Arabic');
-  const [tone, setTone] = useState('Natural & Idiomatic');
+  const [tone, setTone] = useState('Natural & Accurate');
   const [sourceText, setSourceText] = useState('');
   const [translatedText, setTranslatedText] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-  const languages = ['Arabic', 'English', 'French', 'Spanish', 'German', 'Italian', 'Japanese', 'Turkish'];
-  const rtlLanguages = ['Arabic'];
+  const targetMeta = LANGUAGES.find((l) => l.code === targetLang);
+  const sourceMeta = LANGUAGES.find((l) => l.code === sourceLang);
 
-  const handleSwap = () => {
-    if (sourceLang === 'Auto Detect') return;
-    const prevSource = sourceLang;
+  const handleTranslate = async () => {
+    if (!sourceText.trim() || loading) return;
+    setLoading(true);
+    try {
+      const systemInstruction = `You are a native-level neural translator. Translate the user's text from ${sourceLang} into ${targetLang} with a "${tone}" tone. Output ONLY the translated text with no extra commentary or quotation marks.`;
+      const res = await callGeminiText({
+        prompt: sourceText,
+        systemInstruction,
+        customApiKey
+      });
+      setTranslatedText(res.trim());
+    } catch (err) {
+      triggerToast(err.message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSpeak = (text, langCode) => {
+    if (!text || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = langCode;
+    utterance.rate = voiceRate;
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const swapLanguages = () => {
     setSourceLang(targetLang);
-    setTargetLang(prevSource);
+    setTargetLang(sourceLang);
     setSourceText(translatedText);
     setTranslatedText(sourceText);
   };
 
-  const handleTranslate = async () => {
-    if (!sourceText.trim() || isLoading) return;
-    setIsLoading(true);
-    setError('');
-    try {
-      const systemInstruction = `You are a professional neural translator.
-Translate from ${sourceLang} into ${targetLang} using a ${tone} tone.
-Return ONLY the translated text without explanations or quotes unless needed for clarity.`;
-
-      const res = await generateGeminiText({
-        contents: [{ role: 'user', parts: [{ text: sourceText.trim() }] }],
-        systemInstruction,
-        apiKey,
-        temperature: 0.3
-      });
-      setTranslatedText(res.trim());
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   return (
-    <div className="p-5 h-full overflow-y-auto max-w-6xl mx-auto flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 text-cyan-500 font-semibold text-xs uppercase tracking-wider">
-            <Languages className="w-4 h-4" />
-            <span>AI Neural Translator</span>
+    <div className="flex-1 p-5 sm:p-8 max-w-6xl mx-auto w-full space-y-6">
+      <div className={`p-6 rounded-2xl border space-y-5 ${cardSurface}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-600 flex items-center justify-center text-white">
+              <Languages className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-lg">Neural Multi-Language Translator</h2>
+              <p className="text-xs text-slate-400">
+                Context-preserving translation with Arabic RTL support & voice pronunciation
+              </p>
+            </div>
           </div>
-          <h2 className="text-lg font-bold">Multi-Language Translation</h2>
+
+          <select
+            value={tone}
+            onChange={(e) => setTone(e.target.value)}
+            className={`px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${
+              darkMode ? 'bg-slate-950 border-slate-800 text-cyan-400' : 'bg-slate-100 border-slate-300'
+            }`}
+          >
+            {['Natural & Accurate', 'Formal & Diplomatic', 'Casual & Conversational', 'Academic'].map(
+              (t) => (
+                <option key={t} value={t}>
+                  Tone: {t}
+                </option>
+              )
+            )}
+          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Language Selector Bar */}
+        <div className="flex flex-col sm:flex-row items-center gap-3">
           <select
             value={sourceLang}
             onChange={(e) => setSourceLang(e.target.value)}
-            className={`rounded-xl px-3 py-2 text-xs font-medium border ${
-              isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+            className={`w-full sm:flex-1 px-4 py-2.5 rounded-xl border text-sm font-semibold outline-none ${
+              darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
             }`}
           >
-            <option value="Auto Detect">Auto Detect</option>
-            {languages.map((l) => (
-              <option key={l} value={l}>
-                {l}
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                From: {l.label}
               </option>
             ))}
           </select>
 
           <button
-            onClick={handleSwap}
-            disabled={sourceLang === 'Auto Detect'}
-            title="Swap languages"
-            className={`p-2 rounded-xl border transition-colors disabled:opacity-40 ${
-              isDark ? 'bg-slate-900 border-slate-800 hover:bg-slate-800' : 'bg-white border-slate-300 hover:bg-slate-100'
-            }`}
+            onClick={swapLanguages}
+            className="p-2.5 rounded-xl border border-slate-700/60 hover:border-cyan-500 text-cyan-400 transition"
+            title="Swap Languages"
           >
-            <ArrowRightLeft className="w-4 h-4" />
+            <RefreshCw className="w-4 h-4" />
           </button>
 
           <select
             value={targetLang}
             onChange={(e) => setTargetLang(e.target.value)}
-            className={`rounded-xl px-3 py-2 text-xs font-medium border ${
-              isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+            className={`w-full sm:flex-1 px-4 py-2.5 rounded-xl border text-sm font-semibold outline-none ${
+              darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
             }`}
           >
-            {languages.map((l) => (
-              <option key={l} value={l}>
-                {l}
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                To: {l.label}
               </option>
             ))}
           </select>
+        </div>
 
-          <select
-            value={tone}
-            onChange={(e) => setTone(e.target.value)}
-            className={`rounded-xl px-3 py-2 text-xs font-medium border ${
-              isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+        {/* Dual Pane Editor */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            className={`rounded-2xl border p-4 flex flex-col justify-between min-h-[210px] ${
+              darkMode ? 'bg-slate-950/90 border-slate-800' : 'bg-slate-50 border-slate-300'
             }`}
           >
-            <option value="Natural & Idiomatic">Natural & Idiomatic</option>
-            <option value="Formal & Professional">Formal & Professional</option>
-            <option value="Casual & Conversational">Casual & Conversational</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 min-h-[320px]">
-        <div
-          className={`rounded-2xl border p-4 flex flex-col ${
-            isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-          }`}
-        >
-          <textarea
-            dir={rtlLanguages.includes(sourceLang) ? 'rtl' : 'ltr'}
-            value={sourceText}
-            onChange={(e) => setSourceText(e.target.value)}
-            placeholder="Enter text to translate..."
-            className="flex-1 w-full bg-transparent text-sm resize-none focus:outline-none"
-          />
-          <div className="pt-3 border-t border-slate-800/30 flex items-center justify-between">
-            <span className="text-xs text-slate-400">{sourceText.length} characters</span>
-            <button
-              onClick={handleTranslate}
-              disabled={!sourceText.trim() || isLoading}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-50 flex items-center gap-1.5"
-            >
-              {isLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5" />}
-              <span>{isLoading ? 'Translating...' : 'Translate'}</span>
-            </button>
+            <textarea
+              dir={sourceMeta?.rtl ? 'rtl' : 'ltr'}
+              value={sourceText}
+              onChange={(e) => setSourceText(e.target.value)}
+              placeholder={`Enter text in ${sourceLang}...`}
+              className="w-full flex-1 bg-transparent text-sm outline-none resize-none leading-relaxed"
+            />
+            <div className="flex items-center justify-between pt-3 border-t border-slate-800/40">
+              <button
+                onClick={() => handleSpeak(sourceText, sourceMeta?.speechLang || 'en-US')}
+                className="p-2 rounded-lg text-slate-400 hover:text-cyan-400 transition"
+                title="Listen"
+              >
+                <Volume2 className="w-4 h-4" />
+              </button>
+              <span className="text-[11px] text-slate-500">{sourceText.length} chars</span>
+            </div>
           </div>
-        </div>
 
-        <div
-          className={`rounded-2xl border p-4 flex flex-col ${
-            isDark ? 'bg-slate-900/50 border-slate-800' : 'bg-slate-50 border-slate-200'
-          }`}
-        >
           <div
-            dir={rtlLanguages.includes(targetLang) ? 'rtl' : 'ltr'}
-            className="flex-1 w-full text-sm whitespace-pre-wrap overflow-y-auto"
+            className={`rounded-2xl border p-4 flex flex-col justify-between min-h-[210px] ${
+              darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-300'
+            }`}
           >
-            {translatedText || <span className="text-slate-400">Translation will appear here...</span>}
-          </div>
-          <div className="pt-3 border-t border-slate-800/30 flex items-center justify-end">
-            <button
-              onClick={() => {
-                if (!translatedText) return;
-                navigator.clipboard.writeText(translatedText);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 2000);
-              }}
-              disabled={!translatedText}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600/15 text-indigo-400 hover:bg-indigo-600/25 disabled:opacity-40 flex items-center gap-1.5"
+            <div
+              dir={targetMeta?.rtl ? 'rtl' : 'ltr'}
+              className="w-full flex-1 text-sm whitespace-pre-wrap leading-relaxed"
             >
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
+              {loading ? (
+                <span className="text-cyan-400 animate-pulse">Translating...</span>
+              ) : (
+                translatedText || (
+                  <span className="text-slate-500">Translation will appear here...</span>
+                )
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-800/40">
+              <button
+                onClick={() => handleSpeak(translatedText, targetMeta?.speechLang || 'en-US')}
+                disabled={!translatedText}
+                className="p-2 rounded-lg text-slate-400 hover:text-cyan-400 disabled:opacity-30 transition"
+                title="Listen to Pronunciation"
+              >
+                <Volume2 className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(translatedText);
+                  triggerToast('Translation copied!', 'success');
+                }}
+                disabled={!translatedText}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium bg-cyan-500/15 text-cyan-400 disabled:opacity-30"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
 
-      {error && (
-        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">{error}</div>
-      )}
+        <div className="flex justify-end">
+          <button
+            onClick={handleTranslate}
+            disabled={loading || !sourceText.trim()}
+            className="px-6 py-2.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-sky-500 to-cyan-600 hover:opacity-95 disabled:opacity-50 transition"
+          >
+            {loading ? 'Translating...' : `Translate to ${targetLang}`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
 // ============================================================================
-// 8. AI VOICE ASSISTANT WORKSPACE
+// 8. AI VOICE ASSISTANT VIEW (SPEECH RECOGNITION + SYNTHESIS + ORB)
 // ============================================================================
-function VoiceAssistantView({ isDark, apiKey }) {
+function VoiceAssistantView({ darkMode, cardSurface, customApiKey, voiceRate }) {
   const [isListening, setIsListening] = useState(false);
-  const [voiceName, setVoiceName] = useState('Zephyr');
-  const [autoSpeak, setAutoSpeak] = useState(true);
-  const [transcript, setTranscript] = useState('');
-  const [reply, setReply] = useState('');
-  const [audioUrl, setAudioUrl] = useState('');
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [error, setError] = useState('');
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [transcriptLog, setTranscriptLog] = useState([]);
+  const [statusMessage, setStatusMessage] = useState('Tap the microphone to start speaking');
   const recognitionRef = useRef(null);
-  const audioRef = useRef(null);
 
-  const voices = ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede'];
+  useEffect(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setStatusMessage(
+        'Speech Recognition is not supported in this browser. Try Chrome or Edge, or use text fallback below.'
+      );
+      return;
+    }
 
-  const handleAskVoiceAI = async (textToSend) => {
-    const query = (textToSend ?? transcript).trim();
-    if (!query || isProcessing) return;
-    setIsProcessing(true);
-    setError('');
+    const recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.lang = 'en-US';
+
+    recognition.onstart = () => {
+      setIsListening(true);
+      setStatusMessage('Listening... Speak clearly now');
+    };
+
+    recognition.onresult = async (event) => {
+      const spokenText = event.results[0][0].transcript;
+      setIsListening(false);
+      await processVoiceTurn(spokenText);
+    };
+
+    recognition.onerror = (event) => {
+      setIsListening(false);
+      setStatusMessage(`Microphone notice: ${event.error}. Tap mic to retry.`);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    return () => {
+      recognition.abort();
+      window.speechSynthesis?.cancel();
+    };
+  }, []);
+
+  const processVoiceTurn = async (userSpokenText) => {
+    if (!userSpokenText.trim()) return;
+    setProcessing(true);
+    setStatusMessage('NexusAI is thinking...');
+
+    setTranscriptLog((prev) => [...prev, { role: 'user', text: userSpokenText }]);
+
     try {
-      const responseText = await generateGeminiText({
-        contents: [{ role: 'user', parts: [{ text: query }] }],
+      const reply = await callGeminiText({
+        prompt: userSpokenText,
         systemInstruction:
-          'You are a natural, clear, and helpful voice assistant. Keep spoken answers concise, conversational, and easy to listen to.',
-        apiKey,
-        temperature: 0.6
+          'You are a friendly, natural conversational AI voice assistant. Keep responses concise (2-4 sentences), clear, and optimized to be read aloud without markdown symbols or code blocks.',
+        customApiKey
       });
-      setReply(responseText);
 
-      if (autoSpeak) {
-        try {
-          const url = await generateGeminiTTS({
-            text: responseText.slice(0, 1000),
-            voiceName,
-            apiKey
-          });
-          setAudioUrl(url);
-          setTimeout(() => {
-            audioRef.current?.play().catch(() => {});
-          }, 100);
-        } catch {
-          // Fallback to browser SpeechSynthesis if Gemini TTS fails
-          if ('speechSynthesis' in window) {
-            const utter = new SpeechSynthesisUtterance(responseText);
-            window.speechSynthesis.speak(utter);
-          }
-        }
+      setTranscriptLog((prev) => [...prev, { role: 'assistant', text: reply }]);
+      setStatusMessage('Speaking response...');
+
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(reply);
+        utterance.rate = voiceRate;
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = () => {
+          setIsSpeaking(false);
+          setStatusMessage('Tap the microphone to reply');
+        };
+        window.speechSynthesis.speak(utterance);
+      } else {
+        setStatusMessage('Tap the microphone to reply');
       }
     } catch (err) {
-      setError(err.message);
+      setStatusMessage(`Error: ${err.message}`);
     } finally {
-      setIsProcessing(false);
+      setProcessing(false);
     }
   };
 
   const toggleListening = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setError('Speech recognition is not supported in this browser. Type your message below instead.');
-      return;
+    if (isSpeaking) {
+      window.speechSynthesis?.cancel();
+      setIsSpeaking(false);
     }
-
     if (isListening) {
       recognitionRef.current?.stop();
-      setIsListening(false);
-      return;
-    }
-
-    setError('');
-    const recognition = new SpeechRecognition();
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
-    recognition.onresult = (event) => {
-      let finalStr = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        finalStr += event.results[i][0].transcript;
+    } else {
+      try {
+        recognitionRef.current?.start();
+      } catch (e) {
+        console.error(e);
       }
-      setTranscript(finalStr);
-    };
-    recognition.onerror = (event) => {
-      setError(`Microphone error: ${event.error}`);
-      setIsListening(false);
-    };
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-    recognitionRef.current = recognition;
-    recognition.start();
-    setIsListening(true);
+    }
   };
 
   return (
-    <div className="p-5 h-full overflow-y-auto max-w-4xl mx-auto flex flex-col items-center justify-center gap-6">
+    <div className="flex-1 p-5 sm:p-8 max-w-4xl mx-auto w-full flex flex-col items-center justify-between gap-6">
       <div className="text-center space-y-1">
-        <div className="inline-flex items-center gap-2 text-rose-500 font-semibold text-xs uppercase tracking-wider">
-          <Mic className="w-4 h-4" />
-          <span>AI Voice Assistant</span>
-        </div>
-        <h2 className="text-2xl font-bold">Speak & Listen with NexusAI</h2>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        <select
-          value={voiceName}
-          onChange={(e) => setVoiceName(e.target.value)}
-          className={`rounded-xl px-3 py-2 text-xs font-medium border ${
-            isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
-          }`}
-        >
-          {voices.map((v) => (
-            <option key={v} value={v}>
-              Voice: {v}
-            </option>
-          ))}
-        </select>
-
-        <button
-          onClick={() => setAutoSpeak((prev) => !prev)}
-          className={`px-3 py-2 rounded-xl text-xs font-medium border flex items-center gap-1.5 ${
-            autoSpeak
-              ? 'bg-rose-600/15 border-rose-500/40 text-rose-400'
-              : isDark
-              ? 'bg-slate-900 border-slate-800 text-slate-400'
-              : 'bg-white border-slate-300 text-slate-600'
-          }`}
-        >
-          {autoSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-          <span>{autoSpeak ? 'Auto-Speak On' : 'Auto-Speak Off'}</span>
-        </button>
-      </div>
-
-      <button
-        onClick={toggleListening}
-        className={`w-24 h-24 rounded-full flex items-center justify-center text-white transition-all shadow-2xl ${
-          isListening
-            ? 'bg-rose-600 scale-105 ring-8 ring-rose-500/25 animate-pulse'
-            : 'bg-gradient-to-br from-rose-500 to-red-600 hover:scale-105 shadow-rose-500/30'
-        }`}
-      >
-        {isListening ? <MicOff className="w-9 h-9" /> : <Mic className="w-9 h-9" />}
-      </button>
-
-      <div className="w-full max-w-2xl space-y-3">
-        <textarea
-          rows={3}
-          value={transcript}
-          onChange={(e) => setTranscript(e.target.value)}
-          placeholder="Tap the mic to speak, or type what you want to say..."
-          className={`w-full rounded-2xl p-4 text-sm border resize-none focus:outline-none focus:border-rose-500 ${
-            isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
-          }`}
-        />
-
-        <div className="flex justify-end">
-          <button
-            onClick={() => handleAskVoiceAI()}
-            disabled={!transcript.trim() || isProcessing}
-            className="px-5 py-2.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-50 flex items-center gap-2"
-          >
-            {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>{isProcessing ? 'Thinking...' : 'Send & Speak'}</span>
-          </button>
-        </div>
-
-        {audioUrl && (
-          <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-            <audio ref={audioRef} controls src={audioUrl} className="w-full h-9" />
-          </div>
-        )}
-
-        {reply && (
-          <div className={`p-4 rounded-2xl border ${isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-white border-slate-200 shadow-sm'}`}>
-            <FormattedContent content={reply} isDark={isDark} />
-          </div>
-        )}
-
-        {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">{error}</div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// 9. AI WRITING STUDIO WORKSPACE
-// ============================================================================
-function WritingStudioView({ isDark, apiKey }) {
-  const [format, setFormat] = useState('Blog Article');
-  const [tone, setTone] = useState('Engaging & Clear');
-  const [topic, setTopic] = useState('');
-  const [result, setResult] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
-
-  const formats = ['Blog Article', 'Essay', 'Short Story', 'Professional Email', 'Executive Summary', 'Social Media Thread'];
-  const tones = ['Engaging & Clear', 'Formal & Authoritative', 'Persuasive', 'Creative & Vivid', 'Concise'];
-
-  const handleWrite = async (e) => {
-    e?.preventDefault();
-    if (!topic.trim() || isLoading) return;
-    setIsLoading(true);
-    setError('');
-    try {
-      const systemInstruction = `You are a professional writer and editor.
-Write a ${format} in a ${tone} tone.
-Use clear headings, strong structure, and polished prose suited to the format.`;
-
-      const res = await generateGeminiText({
-        contents: [{ role: 'user', parts: [{ text: topic.trim() }] }],
-        systemInstruction,
-        apiKey,
-        temperature: 0.7
-      });
-      setResult(res);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  return (
-    <div className="flex flex-col lg:flex-row h-full overflow-hidden">
-      <div
-        className={`w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r p-5 flex flex-col gap-4 overflow-y-auto ${
-          isDark ? 'border-slate-800 bg-slate-900/50' : 'border-slate-200 bg-white'
-        }`}
-      >
-        <div>
-          <div className="flex items-center gap-2 text-teal-500 font-semibold text-xs uppercase tracking-wider mb-1">
-            <PenTool className="w-4 h-4" />
-            <span>AI Writing Studio</span>
-          </div>
-          <h2 className="text-lg font-bold">Content & Copy Generator</h2>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-400 mb-1">Format</label>
-          <select
-            value={format}
-            onChange={(e) => setFormat(e.target.value)}
-            className={`w-full rounded-xl px-3 py-2 text-xs font-medium border ${
-              isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-            }`}
-          >
-            {formats.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-400 mb-1">Tone</label>
-          <select
-            value={tone}
-            onChange={(e) => setTone(e.target.value)}
-            className={`w-full rounded-xl px-3 py-2 text-xs font-medium border ${
-              isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-            }`}
-          >
-            {tones.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <textarea
-          rows={6}
-          value={topic}
-          onChange={(e) => setTopic(e.target.value)}
-          placeholder="Describe your topic, audience, key points, or paste text to summarize..."
-          className={`w-full rounded-xl p-3 text-sm border resize-none focus:outline-none focus:border-teal-500 ${
-            isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-300 text-slate-900'
-          }`}
-        />
-
-        <button
-          onClick={handleWrite}
-          disabled={!topic.trim() || isLoading}
-          className="w-full py-3 px-4 rounded-xl font-semibold text-white bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-teal-500/20 transition-all"
-        >
-          {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <PenTool className="w-4 h-4" />}
-          <span>{isLoading ? 'Writing...' : 'Generate Draft'}</span>
-        </button>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">{error}</div>
-        )}
-      </div>
-
-      <div className="flex-1 p-5 overflow-y-auto">
-        {result ? (
-          <div
-            className={`p-5 rounded-2xl border space-y-4 ${
-              isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-            }`}
-          >
-            <div className="flex justify-end">
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(result);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2000);
-                }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-teal-600/15 text-teal-400 hover:bg-teal-600/25 flex items-center gap-1.5"
-              >
-                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy Text'}</span>
-              </button>
-            </div>
-            <FormattedContent content={result} isDark={isDark} />
-          </div>
-        ) : (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-            <PenTool className="w-10 h-10 text-teal-500/70 mb-3" />
-            <h3 className="text-base font-bold">Drafting Studio Ready</h3>
-            <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Select a format and tone on the left to generate structured content.
-            </p>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// 10. AUTH & SETTINGS MODAL
-// ============================================================================
-function AuthModal({ isDark, onClose }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleEmailAuth = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setError('');
-    try {
-      if (mode === 'register') {
-        const cred = await createUserWithEmailAndPassword(auth, email, password);
-        if (name.trim()) {
-          await updateProfile(cred.user, { displayName: name.trim() });
-        }
-      } else {
-        await signInWithEmailAndPassword(auth, email, password);
-      }
-      onClose();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const provider = new GoogleAuthProvider();
-      await signInWithPopup(auth, provider);
-      onClose();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div
-        className={`w-full max-w-md rounded-3xl border p-6 shadow-2xl ${
-          isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
-        }`}
-      >
-        <div className="flex items-center justify-between mb-5">
-          <h3 className="text-lg font-bold">{mode === 'login' ? 'Sign In to NexusAI' : 'Create NexusAI Account'}</h3>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-800/40">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleEmailAuth} className="space-y-3.5">
-          {mode === 'register' && (
-            <div>
-              <label className="block text-xs font-medium mb-1 text-slate-400">Display Name</label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Your name"
-                className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none focus:border-indigo-500 ${
-                  isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
-                }`}
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-medium mb-1 text-slate-400">Email</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@example.com"
-              className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none focus:border-indigo-500 ${
-                isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
-              }`}
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium mb-1 text-slate-400">Password</label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none focus:border-indigo-500 ${
-                isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
-              }`}
-            />
-          </div>
-
-          {error && <p className="text-xs text-red-400">{error}</p>}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-2.5 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50"
-          >
-            {loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
-          </button>
-        </form>
-
-        <div className="my-4 flex items-center gap-3 text-xs text-slate-400">
-          <div className="flex-1 h-px bg-slate-800" />
-          <span>OR</span>
-          <div className="flex-1 h-px bg-slate-800" />
-        </div>
-
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={loading}
-          className={`w-full py-2.5 rounded-xl text-xs font-semibold border transition-colors ${
-            isDark ? 'bg-slate-950 border-slate-800 hover:bg-slate-800' : 'bg-slate-50 border-slate-300 hover:bg-slate-100'
-          }`}
-        >
-          Continue with Google
-        </button>
-
-        <p className="text-xs text-center mt-4 text-slate-400">
-          {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
-          <button
-            type="button"
-            onClick={() => setMode(mode === 'login' ? 'register' : 'login')}
-            className="text-indigo-400 font-semibold hover:underline"
-          >
-            {mode === 'login' ? 'Register' : 'Sign In'}
-          </button>
+        <h2 className="text-2xl font-extrabold">AI Voice Companion</h2>
+        <p className="text-xs text-slate-400">
+          Real-time hands-free speech interaction powered by Gemini
         </p>
       </div>
-    </div>
-  );
-}
 
-function SettingsModal({ isDark, setIsDark, apiKey, setApiKey, user, onClose, onOpenAuth }) {
-  const [displayName, setDisplayName] = useState(user?.displayName || '');
-  const [savedMsg, setSavedMsg] = useState('');
-
-  const handleSaveProfile = async (e) => {
-    e.preventDefault();
-    if (!auth.currentUser) return;
-    await updateProfile(auth.currentUser, { displayName: displayName.trim() || 'User' });
-    setSavedMsg('Profile updated.');
-    setTimeout(() => setSavedMsg(''), 2500);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div
-        className={`w-full max-w-lg rounded-3xl border p-6 shadow-2xl space-y-5 ${
-          isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
-        }`}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Settings className="w-5 h-5 text-indigo-400" />
-            <h3 className="text-lg font-bold">Account & Workspace Settings</h3>
-          </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-800/40">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Account Status */}
-        <div className={`p-4 rounded-2xl border ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-sm font-semibold">
-                {user?.isAnonymous ? 'Guest Session (Anonymous)' : user?.displayName || user?.email || 'Authenticated User'}
-              </p>
-              <p className="text-xs text-slate-400">{user?.email || 'Chats synced to your session UID'}</p>
-            </div>
-            {user?.isAnonymous ? (
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenAuth();
-                }}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
-              >
-                Sign In / Register
-              </button>
-            ) : (
-              <button
-                onClick={() => signOut(auth)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/15 text-red-400 hover:bg-red-500/25 flex items-center gap-1"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
-              </button>
-            )}
-          </div>
-
-          {!user?.isAnonymous && (
-            <form onSubmit={handleSaveProfile} className="mt-3 pt-3 border-t border-slate-800/50 flex gap-2">
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Display name"
-                className={`flex-1 rounded-xl px-3 py-1.5 text-xs border ${
-                  isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-300'
-                }`}
-              />
-              <button type="submit" className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white">
-                Save
-              </button>
-            </form>
-          )}
-          {savedMsg && <p className="text-xs text-emerald-400 mt-2">{savedMsg}</p>}
-        </div>
-
-        {/* Theme Toggle */}
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-sm font-semibold">Appearance Theme</p>
-            <p className="text-xs text-slate-400">Switch between Dark and Light mode</p>
-          </div>
-          <button
-            onClick={() => setIsDark((d) => !d)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold border flex items-center gap-2 ${
-              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
-            }`}
-          >
-            {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
-            <span>{isDark ? 'Dark Mode' : 'Light Mode'}</span>
-          </button>
-        </div>
-
-        {/* Volatile Session API Key Override */}
-        <div className="space-y-1.5">
-          <label className="block text-sm font-semibold">Gemini API Key (Session Memory Only)</label>
-          <p className="text-xs text-slate-400">
-            Optional override kept only in memory for this tab; never saved to localStorage or Firestore.
-          </p>
-          <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="AIza..."
-            className={`w-full rounded-xl px-3.5 py-2 text-xs font-mono border focus:outline-none focus:border-indigo-500 ${
-              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
-            }`}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// MAIN PLATFORM SHELL
-// ============================================================================
-export default function NexusAIStudio() {
-  const [isDark, setIsDark] = useState(true);
-  const [activeTool, setActiveTool] = useState('dashboard');
-  const [quickPrompt, setQuickPrompt] = useState('');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [user, setUser] = useState(null);
-  const [chats, setChats] = useState([]);
-  const [activeChatId, setActiveChatId] = useState(null);
-  const [editingChatId, setEditingChatId] = useState(null);
-  const [editingTitle, setEditingTitle] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [chatError, setChatError] = useState('');
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
-
-  // Firebase Auth initialization
-  useEffect(() => {
-    const initAuth = async () => {
-      try {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else if (!auth.currentUser) {
-          await signInAnonymously(auth);
-        }
-      } catch (err) {
-        console.error('Auth error:', err);
-      }
-    };
-    initAuth();
-
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-    });
-    return () => unsub();
-  }, []);
-
-  // Firestore Chat History subscription
-  useEffect(() => {
-    if (!user) {
-      setChats([]);
-      return;
-    }
-    const chatsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'chats');
-    const unsub = onSnapshot(
-      chatsRef,
-      (snapshot) => {
-        const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-        list.sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
-        setChats(list);
-      },
-      (err) => {
-        console.error('Firestore listener error:', err);
-      }
-    );
-    return () => unsub();
-  }, [user]);
-
-  const activeChat = useMemo(
-    () => chats.find((c) => c.id === activeChatId) || null,
-    [chats, activeChatId]
-  );
-
-  const filteredChats = useMemo(() => {
-    if (!searchQuery.trim()) return chats;
-    const q = searchQuery.toLowerCase();
-    return chats.filter((c) => (c.title || '').toLowerCase().includes(q));
-  }, [chats, searchQuery]);
-
-  const handleNewChat = useCallback(() => {
-    setActiveChatId(null);
-    setChatError('');
-    setActiveTool('chatbot');
-    setMobileMenuOpen(false);
-  }, []);
-
-  const handleSelectTool = useCallback((toolId, chatId = null) => {
-    setActiveTool(toolId);
-    if (chatId) setActiveChatId(chatId);
-    setMobileMenuOpen(false);
-  }, []);
-
-  const handleQuickPrompt = useCallback((toolId, promptText) => {
-    setQuickPrompt(promptText);
-    setActiveTool(toolId);
-    setMobileMenuOpen(false);
-  }, []);
-
-  const handleDeleteChat = async (chatId, e) => {
-    e.stopPropagation();
-    if (!user) return;
-    try {
-      await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'chats', chatId));
-      if (activeChatId === chatId) setActiveChatId(null);
-    } catch (err) {
-      console.error('Delete chat failed:', err);
-    }
-  };
-
-  const handleRenameChat = async (chatId) => {
-    if (!user || !editingTitle.trim()) {
-      setEditingChatId(null);
-      return;
-    }
-    try {
-      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'chats', chatId), {
-        title: editingTitle.trim(),
-        updatedAt: serverTimestamp()
-      });
-    } catch (err) {
-      console.error('Rename failed:', err);
-    } finally {
-      setEditingChatId(null);
-    }
-  };
-
-  const handleSendMessage = async (text, systemInstruction) => {
-    if (!text.trim() || isGenerating) return;
-    setIsGenerating(true);
-    setChatError('');
-
-    const userMsg = { role: 'user', text: text.trim(), timestamp: Date.now() };
-    const existingMessages = activeChat?.messages || [];
-    const updatedMessages = [...existingMessages, userMsg];
-
-    let targetChatId = activeChatId;
-    const generatedTitle =
-      activeChat?.title || text.trim().slice(0, 42) + (text.trim().length > 42 ? '...' : '');
-
-    try {
-      if (user) {
-        if (!targetChatId) {
-          const docRef = await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'chats'), {
-            title: generatedTitle,
-            messages: updatedMessages,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
-          targetChatId = docRef.id;
-          setActiveChatId(targetChatId);
-        } else {
-          await setDoc(
-            doc(db, 'artifacts', appId, 'users', user.uid, 'chats', targetChatId),
-            { messages: updatedMessages, updatedAt: serverTimestamp() },
-            { merge: true }
-          );
-        }
-      }
-
-      const contents = updatedMessages.map((m) => ({
-        role: m.role === 'user' ? 'user' : 'model',
-        parts: [{ text: m.text }]
-      }));
-
-      const replyText = await generateGeminiText({
-        contents,
-        systemInstruction,
-        apiKey,
-        temperature: 0.7
-      });
-
-      const assistantMsg = { role: 'assistant', text: replyText, timestamp: Date.now() };
-      const finalMessages = [...updatedMessages, assistantMsg];
-
-      if (user && targetChatId) {
-        await setDoc(
-          doc(db, 'artifacts', appId, 'users', user.uid, 'chats', targetChatId),
-          { messages: finalMessages, updatedAt: serverTimestamp() },
-          { merge: true }
-        );
-      }
-    } catch (err) {
-      setChatError(err.message);
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  const currentToolMeta = AI_TOOLS.find((t) => t.id === activeTool) || AI_TOOLS[0];
-
-  const renderSidebarContent = () => (
-    <div className="flex flex-col h-full">
-      {/* Brand Header */}
-      <div className="p-4 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-600 to-fuchsia-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25 shrink-0">
-            <Sparkles className="w-5 h-5" />
-          </div>
-          {sidebarOpen && (
-            <div className="truncate">
-              <span className="font-extrabold tracking-tight text-base">NexusAI</span>
-              <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">
-                STUDIO
-              </span>
-            </div>
-          )}
-        </div>
-        <button
-          onClick={() => setSidebarOpen((s) => !s)}
-          className={`hidden lg:flex p-1.5 rounded-lg transition-colors ${
-            isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-600'
+      {/* Futuristic Animated Audio Visualizer Orb */}
+      <div className="relative flex items-center justify-center my-4">
+        <div
+          className={`w-48 h-48 rounded-full flex items-center justify-center transition-all duration-500 ${
+            isListening
+              ? 'bg-rose-500/20 scale-110 shadow-[0_0_60px_rgba(244,63,94,0.45)] animate-pulse'
+              : isSpeaking
+              ? 'bg-cyan-500/20 scale-110 shadow-[0_0_60px_rgba(6,182,212,0.5)] animate-pulse'
+              : processing
+              ? 'bg-indigo-500/20 animate-spin'
+              : 'bg-slate-800/40'
           }`}
         >
-          {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-        </button>
+          <button
+            onClick={toggleListening}
+            className={`w-32 h-32 rounded-full flex flex-col items-center justify-center text-white shadow-2xl transition-all active:scale-95 ${
+              isListening
+                ? 'bg-gradient-to-br from-rose-500 to-pink-600'
+                : isSpeaking
+                ? 'bg-gradient-to-br from-cyan-400 to-blue-600'
+                : 'bg-gradient-to-br from-indigo-500 to-purple-600 hover:scale-105'
+            }`}
+          >
+            {isListening ? (
+              <MicOff className="w-10 h-10 mb-1" />
+            ) : isSpeaking ? (
+              <Volume2 className="w-10 h-10 mb-1 animate-bounce" />
+            ) : (
+              <Mic className="w-10 h-10 mb-1" />
+            )}
+            <span className="text-[11px] font-bold uppercase tracking-wider">
+              {isListening ? 'Stop' : isSpeaking ? 'Speaking' : 'Speak'}
+            </span>
+          </button>
+        </div>
       </div>
 
-      {/* New Chat Button */}
-      <div className="px-3 mb-3">
-        <button
-          onClick={handleNewChat}
-          className="w-full py-2.5 px-3 rounded-xl font-semibold text-xs text-white bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 flex items-center justify-center gap-2 shadow-md shadow-indigo-500/20 transition-all"
-        >
-          <Plus className="w-4 h-4 shrink-0" />
-          {sidebarOpen && <span>New Chat</span>}
-        </button>
-      </div>
+      <div className="text-sm font-medium text-cyan-400 text-center">{statusMessage}</div>
 
-      {/* Tools Navigation */}
-      <div className="px-3 space-y-1 overflow-y-auto">
-        {sidebarOpen && (
-          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            AI Workspaces
-          </div>
-        )}
-        {AI_TOOLS.map((tool) => {
-          const Icon = tool.icon;
-          const active = activeTool === tool.id;
-          return (
-            <button
-              key={tool.id}
-              onClick={() => handleSelectTool(tool.id)}
-              title={tool.name}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
-                active
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : isDark
-                  ? 'text-slate-300 hover:bg-slate-800/80'
-                  : 'text-slate-700 hover:bg-slate-100'
+      {/* Live Conversation Transcript */}
+      <div className={`w-full flex-1 max-h-72 overflow-y-auto p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
+        {transcriptLog.length === 0 ? (
+          <p className="text-xs text-slate-500 text-center py-8">
+            Your voice conversation transcript will appear here in real time.
+          </p>
+        ) : (
+          transcriptLog.map((entry, idx) => (
+            <div
+              key={idx}
+              className={`p-3 rounded-xl text-xs sm:text-sm ${
+                entry.role === 'user'
+                  ? 'bg-indigo-500/15 border border-indigo-500/30 ml-8'
+                  : 'bg-cyan-500/10 border border-cyan-500/20 mr-8'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              {sidebarOpen && <span className="truncate">{tool.shortName}</span>}
-            </button>
-          );
-        })}
-
-        {/* Chat History Section */}
-        {sidebarOpen && (
-          <div className="pt-4 space-y-2">
-            <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Chat History
+              <span className="font-bold uppercase text-[10px] tracking-wider block mb-1 text-slate-400">
+                {entry.role === 'user' ? 'You' : 'NexusAI'}
+              </span>
+              {entry.text}
             </div>
-            <div className="relative px-1">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-2.5" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search chats..."
-                className={`w-full pl-8 pr-2.5 py-1.5 rounded-lg text-xs border focus:outline-none ${
-                  isDark
-                    ? 'bg-slate-950/80 border-slate-800 text-slate-200'
-                    : 'bg-slate-100 border-slate-200 text-slate-800'
-                }`}
-              />
-            </div>
-
-            <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
-              {filteredChats.length === 0 ? (
-                <p className="px-2 py-2 text-[11px] text-slate-400">No conversations yet.</p>
-              ) : (
-                filteredChats.map((chat) => {
-                  const isSelected = activeTool === 'chatbot' && activeChatId === chat.id;
-                  return (
-                    <div
-                      key={chat.id}
-                      onClick={() => handleSelectTool('chatbot', chat.id)}
-                      className={`group flex items-center justify-between px-2.5 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
-                        isSelected
-                          ? isDark
-                            ? 'bg-slate-800 text-white'
-                            : 'bg-indigo-50 text-indigo-900'
-                          : isDark
-                          ? 'hover:bg-slate-800/60 text-slate-300'
-                          : 'hover:bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {editingChatId === chat.id ? (
-                        <div className="flex items-center gap-1 flex-1" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="text"
-                            value={editingTitle}
-                            onChange={(e) => setEditingTitle(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && handleRenameChat(chat.id)}
-                            className="flex-1 bg-slate-950 text-white px-2 py-0.5 rounded text-xs"
-                          />
-                          <button onClick={() => handleRenameChat(chat.id)} className="text-emerald-400">
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <span className="truncate flex-1 pr-1">{chat.title || 'New Chat'}</span>
-                          <div className="hidden group-hover:flex items-center gap-1 shrink-0">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingChatId(chat.id);
-                                setEditingTitle(chat.title || '');
-                              }}
-                              className="p-1 hover:text-indigo-400"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                            </button>
-                            <button
-                              onClick={(e) => handleDeleteChat(chat.id, e)}
-                              className="p-1 hover:text-red-400"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Account & Theme Controls */}
-      <div className={`mt-auto p-3 border-t space-y-1.5 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-        <button
-          onClick={() => setIsDark((d) => !d)}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
-            isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-          }`}
-        >
-          {isDark ? <Sun className="w-4 h-4 text-amber-400 shrink-0" /> : <Moon className="w-4 h-4 text-indigo-600 shrink-0" />}
-          {sidebarOpen && <span>{isDark ? 'Light Mode' : 'Dark Mode'}</span>}
-        </button>
-
-        <button
-          onClick={() => setShowSettingsModal(true)}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
-            isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-          }`}
-        >
-          <Settings className="w-4 h-4 shrink-0" />
-          {sidebarOpen && <span>Settings & Account</span>}
-        </button>
-
-        {sidebarOpen && user && (
-          <div className="px-3 py-1.5 text-[11px] text-slate-400 truncate">
-            {user.isAnonymous ? 'Guest Mode' : user.displayName || user.email}
-          </div>
+          ))
         )}
       </div>
     </div>
   );
+}
+
+// ============================================================================
+// 9. AI WRITING & CONTENT STUDIO VIEW
+// ============================================================================
+function WritingAssistantView({ darkMode, cardSurface, customApiKey, triggerToast }) {
+  const [format, setFormat] = useState('Blog Article');
+  const [tone, setTone] = useState('Professional & Engaging');
+  const [length, setLength] = useState('Medium (~400 words)');
+  const [topic, setTopic] = useState('');
+  const [draft, setDraft] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const handleGenerateWriting = async (e) => {
+    e.preventDefault();
+    if (!topic.trim() || loading) return;
+    setLoading(true);
+    try {
+      const systemInstruction = `You are an award-winning editorial writer and communications strategist.
+Write a ${format} with a ${tone} tone and ${length} length.
+Structure the output cleanly with compelling headings, strong flow, and polished vocabulary.`;
+
+      const res = await callGeminiText({
+        prompt: `Topic / Brief:\n${topic}`,
+        systemInstruction,
+        customApiKey
+      });
+      setDraft(res);
+    } catch (err) {
+      triggerToast(err.message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const wordCount = useMemo(() => {
+    return draft.trim() ? draft.trim().split(/\s+/).length : 0;
+  }, [draft]);
 
   return (
-    <div
-      className={`h-screen w-screen overflow-hidden flex ${
-        isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
-      }`}
-    >
-      {/* Desktop Sidebar */}
-      <aside
-        className={`hidden lg:flex flex-col shrink-0 border-r transition-all duration-200 ${
-          sidebarOpen ? 'w-64' : 'w-[72px]'
-        } ${isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-white border-slate-200'}`}
-      >
-        {renderSidebarContent()}
-      </aside>
-
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div className="fixed inset-0 bg-slate-950/60" onClick={() => setMobileMenuOpen(false)} />
-          <aside
-            className={`relative w-72 max-w-[85vw] h-full z-10 border-r ${
-              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
-            }`}
-          >
-            {renderSidebarContent()}
-          </aside>
+    <div className="flex-1 p-5 sm:p-8 max-w-6xl mx-auto w-full space-y-6">
+      <div className={`p-6 rounded-2xl border space-y-4 ${cardSurface}`}>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 flex items-center justify-center text-white">
+            <PenTool className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-bold text-lg">AI Content & Editorial Writing Studio</h2>
+            <p className="text-xs text-slate-400">
+              Generate high-converting articles, academic essays, executive emails, and stories
+            </p>
+          </div>
         </div>
-      )}
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Top Bar */}
-        <header
-          className={`h-14 shrink-0 border-b px-4 flex items-center justify-between gap-3 ${
-            isDark ? 'bg-slate-900/50 border-slate-800 backdrop-blur-md' : 'bg-white/80 border-slate-200 backdrop-blur-md'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl hover:bg-slate-800/30"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <span className="font-bold text-sm truncate">{currentToolMeta.name}</span>
-            <span className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-400 font-medium">
-              {currentToolMeta.badge}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {user?.isAnonymous && (
-              <button
-                onClick={() => setShowAuthModal(true)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+        <form onSubmit={handleGenerateWriting} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-400 mb-1">Format</label>
+              <select
+                value={format}
+                onChange={(e) => setFormat(e.target.value)}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${
+                  darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
+                }`}
               >
-                Sign In
-              </button>
-            )}
-          </div>
-        </header>
+                {[
+                  'Blog Article',
+                  'Academic Essay',
+                  'Executive Email',
+                  'Creative Short Story',
+                  'Executive Summary',
+                  'LinkedIn Thought Leadership'
+                ].map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        {/* Active Workspace View */}
-        <main className="flex-1 min-h-0 overflow-hidden">
-          {activeTool === 'dashboard' && (
-            <DashboardView
-              isDark={isDark}
-              onSelectTool={handleSelectTool}
-              onQuickPrompt={handleQuickPrompt}
-              chats={chats}
-              user={user}
-            />
-          )}
-          {activeTool === 'chatbot' && (
-            <ChatbotView
-              isDark={isDark}
-              activeChat={activeChat}
-              onSendMessage={handleSendMessage}
-              isGenerating={isGenerating}
-              error={chatError}
-            />
-          )}
-          {activeTool === 'website' && (
-            <WebsiteGeneratorView isDark={isDark} apiKey={apiKey} initialPrompt={quickPrompt} />
-          )}
-          {activeTool === 'image' && (
-            <ImageGeneratorView isDark={isDark} apiKey={apiKey} initialPrompt={quickPrompt} />
-          )}
-          {activeTool === 'coding' && (
-            <CodingAssistantView isDark={isDark} apiKey={apiKey} initialPrompt={quickPrompt} />
-          )}
-          {activeTool === 'homework' && (
-            <HomeworkAssistantView isDark={isDark} apiKey={apiKey} initialPrompt={quickPrompt} />
-          )}
-          {activeTool === 'translator' && <TranslatorView isDark={isDark} apiKey={apiKey} />}
-          {activeTool === 'voice' && <VoiceAssistantView isDark={isDark} apiKey={apiKey} />}
-          {activeTool === 'writing' && <WritingStudioView isDark={isDark} apiKey={apiKey} />}
-        </main>
+            <div>
+              <label className="block text-xs font-semibold text-slate-400 mb-1">Tone</label>
+              <select
+                value={tone}
+                onChange={(e) => setTone(e.target.value)}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${
+                  darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
+                }`}
+              >
+                {[
+                  'Professional & Engaging',
+                  'Persuasive & Bold',
+                  'Academic & Analytical',
+                  'Warm & Empathetic',
+                  'Storytelling & Vivid'
+                ].map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-400 mb-1">Length</label>
+              <select
+                value={length}
+                onChange={(e) => setLength(e.target.value)}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold outline-none ${
+                  darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
+                }`}
+              >
+                {[
+                  'Concise (~150 words)',
+                  'Medium (~400 words)',
+                  'Comprehensive (~800 words)'
+                ].map((len) => (
+                  <option key={len} value={len}>
+                    {len}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <textarea
+            rows={3}
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            placeholder="Describe your topic, key points, target audience, or paste notes to summarize..."
+            className={`w-full p-3.5 rounded-xl border text-sm outline-none resize-none ${
+              darkMode
+                ? 'bg-slate-950 border-slate-800 focus:border-teal-500'
+                : 'bg-slate-50 border-slate-300 focus:border-teal-500'
+            }`}
+          />
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={loading || !topic.trim()}
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-teal-500 to-emerald-600 hover:opacity-95 disabled:opacity-50 transition"
+            >
+              {loading ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Composing Draft...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Generate Content</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
       </div>
 
-      {/* Modals */}
-      {showAuthModal && <AuthModal isDark={isDark} onClose={() => setShowAuthModal(false)} />}
-      {showSettingsModal && (
-        <SettingsModal
-          isDark={isDark}
-          setIsDark={setIsDark}
-          apiKey={apiKey}
-          setApiKey={setApiKey}
-          user={user}
-          onClose={() => setShowSettingsModal(false)}
-          onOpenAuth={() => setShowAuthModal(true)}
-        />
+      {draft && (
+        <div className={`p-6 rounded-2xl border space-y-4 ${cardSurface}`}>
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800/40">
+            <span className="text-xs font-bold uppercase tracking-wider text-teal-400">
+              Generated {format} • {wordCount} Words
+            </span>
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(draft);
+                triggerToast('Draft copied to clipboard!', 'success');
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-500/15 text-teal-400 hover:bg-teal-500/25"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy Draft</span>
+            </button>
+          </div>
+          <MarkdownRenderer content={draft} darkMode={darkMode} />
+        </div>
       )}
     </div>
   );
