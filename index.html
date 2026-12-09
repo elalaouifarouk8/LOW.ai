@@ -193,20 +193,22 @@
       hasExistingWebsite = false,
       hasAttachment = false,
       currentMemory = [],
+      cyberUnlocked = false,
       apiKey = ''
     }) => {
       const plannerPrompt = `You are the autonomous orchestrator brain of NexusAI Ultra Agent.
 Analyze the user's request (in Moroccan Darija, Arabic, French, or English) and return ONLY valid JSON:
 {
-  "tool": "image" | "website" | "chart" | "code" | "homework" | "translator" | "writer" | "chat",
+  "tool": "image" | "website" | "chart" | "cyber_mentor" | "code" | "homework" | "translator" | "writer" | "chat",
   "refinedPrompt": "Clear, detailed English prompt or instruction for execution",
-  "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever (e.g., 'User is a web developer in Morocco' or 'User prefers Darija'), write a concise 1-sentence fact here; otherwise empty string ''"
+  "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever (e.g., 'User is learning Linux and Cybersecurity'), write a concise 1-sentence fact here; otherwise empty string ''"
 }
 
 Routing Rules:
 - "image": User asks to draw, generate, or create an image/art/logo (e.g. "رسم ليا", "صاوب تصويرة", "generate image"). (Note: if user uploaded an image and wants to analyze/read/solve it, use "chat" or "homework", NOT "image").
 - "website": User wants to build, design, or modify/upgrade a website, landing page, or web app (e.g. "صاوب موقع", "بناء موقع", "طور الموقع", "بدل اللون"). hasExistingWebsite=${hasExistingWebsite}.
 - "chart": User asks for a chart, graph, statistics visualization, or comparison diagram (e.g. "رسم مبيان", "مخطط بياني", "chart", "graph").
+- "cyber_mentor": User asks about cybersecurity, vulnerability code review, ethical hacking concepts, defense/blue-team security, digital forensics, Linux commands/administration, OR asks to be taught step-by-step like a personal teacher/professor ("علمني لينكس", "فحص ثغرات", "أستاذ", "شرح ليا خطوة بخطوة", "cybersecurity", "linux"). cyberUnlocked=${cyberUnlocked}.
 - "code": User asks for programming code, debugging, or scripts.
 - "homework": User asks to solve math, physics, chemistry, or school exercises (including uploaded homework photos).
 - "translator": User asks to translate text between languages.
@@ -340,6 +342,12 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
       const [apiKey, setApiKey] = useState(() => localStorage.getItem('nexus_gemini_key') || '');
       const [showSettings, setShowSettings] = useState(false);
       const [showMemoryModal, setShowMemoryModal] = useState(false);
+
+      // Cybersecurity & Interactive Professor Access Code ('admin')
+      const [cyberUnlocked, setCyberUnlocked] = useState(() => localStorage.getItem('nexus_cyber_admin') === 'true');
+      const [showCyberModal, setShowCyberModal] = useState(false);
+      const [cyberCodeInput, setCyberCodeInput] = useState('');
+      const [cyberCodeError, setCyberCodeError] = useState('');
 
       // Persistent Long-Term Agent Memory
       const [agentMemory, setAgentMemory] = useState(() => {
@@ -534,6 +542,7 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
             hasExistingWebsite: Boolean(latestWebsiteInChat),
             hasAttachment: Boolean(currentAttachment),
             currentMemory: agentMemory,
+            cyberUnlocked,
             apiKey
           });
 
@@ -634,11 +643,20 @@ Rules:
             setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
 
             const roleInstructions = {
-              code: 'You are a Principal Software Engineer. Write clean, production-ready code with clear explanations in the user’s language. Wrap code in ```language blocks.',
+              cyber_mentor: cyberUnlocked
+                ? `You are NexusAI CyberSec & Personal Academy Professor (ADMIN UNLOCKED MODE).
+You act as an elite, patient personal professor and defensive cybersecurity specialist speaking fluently in the user's language (Moroccan Darija, Arabic, French, or English):
+1. **Defensive Cybersecurity & Code Auditing**: Help security analysts, law enforcement digital forensics teams, and developers audit code for vulnerabilities (SQLi, XSS, CSRF, auth flaws), understand network defense, analyze logs, and write secure patches. Always keep guidance strictly defensive, educational, and ethical.
+2. **Linux & Terminal Academy**: Teach Linux commands, bash scripting, permissions, networking, and server hardening step-by-step with clear terminal examples and mini-exercises.
+3. **Interactive Web & Coding Professor**: Whenever teaching web development or coding, explain concepts clearly step-by-step, check the student's understanding, and suggest a practical next exercise.`
+                : `You are NexusAI Personal Tutor. Teach Linux, web development, and coding step-by-step like a supportive professor. Note: For advanced Cybersecurity Auditing & Blue-Team Defense tools, politely remind the user they can unlock CyberSec Admin Mode from the sidebar using the access code.`,
+              code: 'You are a Principal Software Engineer and patient teacher. Write clean, production-ready code with clear step-by-step explanations in the user’s language. Wrap code in ```language blocks.',
               homework: 'You are an expert academic tutor. Solve the exercise step-by-step with clear formulas and final verified answer in the user’s language.',
               translator: 'You are a native-level multilingual translator (Arabic, Darija, English, French, Spanish). Translate accurately and naturally.',
               writer: 'You are an award-winning writer and editor. Craft polished, structured content matching the requested format.',
-              chat: 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, analyze images/files accurately, and give smart, structured, deeply helpful answers.'
+              chat: cyberUnlocked
+                ? 'You are NexusAI Ultra Agent (CyberSec & Personal Professor Mode Active). You speak Moroccan Darija, Arabic, French, and English fluently, teach like an encouraging personal professor, assist with defensive cybersecurity & Linux, analyze images/files, and solve complex tasks step-by-step.'
+                : 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, analyze images/files accurately, teach like a supportive professor, and give smart, structured, deeply helpful answers.'
             };
 
             const finalText = await callGeminiMultimodal({
@@ -740,7 +758,7 @@ Rules:
                     <div className="font-black text-lg leading-none tracking-tight">
                       Nexus<span className="text-cyan-400">AI</span>
                     </div>
-                    <div className="text-[10px] text-cyan-400/80 font-bold mt-0.5">Ultra Autonomous Agent</div>
+                    <div className="text-[10px] text-cyan-400/80 font-bold mt-0.5">وكيل الذكاء الاصطناعي المتكامل</div>
                   </div>
                 </div>
                 <button
@@ -800,6 +818,7 @@ Rules:
                           }
                         }}
                         className="text-slate-400 hover:text-cyan-400"
+                        title="تغيير الاسم"
                       >
                         ✎
                       </button>
@@ -810,6 +829,7 @@ Rules:
                           if (activeChatId === c.id) setActiveChatId(null);
                         }}
                         className="text-slate-400 hover:text-rose-400"
+                        title="حذف"
                       >
                         ✕
                       </button>
@@ -819,8 +839,28 @@ Rules:
               )}
             </div>
 
-            {/* Bottom Controls: Agent Memory, API Key, Account & Theme */}
+            {/* Bottom Controls: CyberSec Admin Mode, Agent Memory, API Key, Account & Theme */}
             <div className="p-3 border-t border-slate-800/70 space-y-2">
+              <button
+                onClick={() => {
+                  setCyberCodeError('');
+                  setShowCyberModal(true);
+                }}
+                className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
+                  cyberUnlocked
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:border-cyan-500/50'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Icon name="shield-check" className={`w-3.5 h-3.5 ${cyberUnlocked ? 'text-emerald-400' : 'text-cyan-400'}`} />
+                  <span>{cyberUnlocked ? 'وضع CyberSec & الأستاذ' : 'تفعيل وضع CyberSec'}</span>
+                </span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded ${cyberUnlocked ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-300'}`}>
+                  {cyberUnlocked ? 'مفعل' : 'قفل'}
+                </span>
+              </button>
+
               <button
                 onClick={() => setShowMemoryModal(true)}
                 className="w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-between bg-indigo-500/10 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/20 transition"
@@ -882,7 +922,7 @@ Rules:
                 <div className="flex items-center gap-2">
                   <span className="font-extrabold text-sm sm:text-base">NexusAI</span>
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-300 border border-cyan-500/30">
-                    Vision • Live Sandbox • Memory
+                    رؤية حاسوبية • تشغيل مباشر • ذاكرة ذكية
                   </span>
                 </div>
               </div>
@@ -907,19 +947,19 @@ Rules:
                     </div>
                     <div className="space-y-2 max-w-xl">
                       <h1 className="text-2xl sm:text-4xl font-black tracking-tight">
-                        أنا <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400">NexusAI</span>، وكيلك الذكي
+                        أهلاً بك في <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400">NexusAI</span>، وكيلك الذكي المتكامل
                       </h1>
                       <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                        صيفط ليا صورة تمرين نحلو، ولا قول ليا نبني ليك موقع كامل، ولا نرسم ليك صورة 8K، ولا نكتب ونشغل ليك كود مباشر، ولا ندير ليك مبيان تحليلي — كلشي فهاد البلاصة!
+                        ارفع صورة تمرين لحلّه خطوة بخطوة، أو اطلب تصميم وبناء موقع ويب متكامل، أو توليد صور فنية عالية الدقة، أو كتابة وتشغيل الأكواد مباشرة، أو تحليل البيانات في مكان واحد!
                       </p>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-right">
                       {[
-                        { icon: '🌐', text: 'صاوب ليا موقع احترافي لمتجر إلكتروني عصري مع الأسعار ونموذج الطلب' },
-                        { icon: '🎨', text: 'رسم ليا صورة رائد فضاء مغربي فوق كوكب المريخ بجودة سينمائية 8K' },
-                        { icon: '💻', text: 'اكتب ليا كود لعبة Snake بـ HTML و JavaScript باش نشغلها دابا' },
-                        { icon: '📊', text: 'دير ليا مبيان تحليلي لأقوى 5 لغات برمجة مطلوبة فـ 2026' }
+                        { icon: '🛡️', text: 'افحص هذا الكود البرمجي لاكتشاف الثغرات الأمنية واشرح كيفية حمايته' },
+                        { icon: '🐧', text: 'علّمني أساسيات نظام Linux وأهم أوامر الطرفية خطوة بخطوة كأستاذ خاص' },
+                        { icon: '🌐', text: 'صمّم وابنِ موقع ويب احترافي متكامل لشركة تقنية حديثة مع معاينة حية' },
+                        { icon: '🎨', text: 'ولّد صورة فنية لرائد فضاء عربي فوق سطح المريخ بجودة سينمائية فائقة' }
                       ].map((item, idx) => (
                         <button
                           key={idx}
@@ -1072,27 +1112,25 @@ Rules:
               <div className="max-w-3xl mx-auto space-y-2">
                 {/* Attachment Preview Pill */}
                 {attachment && (
-                  <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs text-cyan-300">
-                    <div className="flex items-center gap-2.5 truncate">
+                  <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs text-cyan-200">
+                    <div className="flex items-center gap-2 truncate">
                       {attachment.previewUrl ? (
-                        <img src={attachment.previewUrl} className="w-8 h-8 rounded object-cover" />
+                        <img src={attachment.previewUrl} alt="Preview" className="w-8 h-8 rounded object-cover" />
                       ) : (
-                        <span>📄</span>
+                        <Icon name="file-text" className="w-4 h-4 text-cyan-400" />
                       )}
                       <span className="truncate font-semibold">{attachment.name}</span>
                     </div>
-                    <button onClick={() => setAttachment(null)} className="text-rose-400 hover:text-rose-300 font-bold px-2">
+                    <button
+                      onClick={() => setAttachment(null)}
+                      className="text-rose-400 hover:text-rose-300 font-bold px-2"
+                    >
                       ✕
                     </button>
                   </div>
                 )}
 
-                <div
-                  className={`flex items-center gap-2 p-2 rounded-2xl border transition focus-within:border-cyan-500 shadow-xl ${
-                    darkMode ? 'bg-[#0a0f1d] border-slate-800' : 'bg-white border-slate-300'
-                  }`}
-                >
-                  {/* Hidden File / Image Input */}
+                <div className={`flex items-end gap-2 p-2 rounded-2xl border transition focus-within:border-cyan-500 ${cardCls}`}>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1101,44 +1139,121 @@ Rules:
                     className="hidden"
                   />
                   <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="إرفاق صورة أو ملف لتحليله"
-                    className="p-2.5 rounded-xl text-slate-400 hover:text-cyan-400 hover:bg-slate-800/60 transition shrink-0"
+                    title="إرفاق صورة أو ملف"
+                    className="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-cyan-400 transition shrink-0"
                   >
                     <Icon name="paperclip" className="w-4 h-4" />
                   </button>
 
                   <button
+                    type="button"
                     onClick={startAgentVoiceInput}
                     title="تحدث بالصوت"
                     className={`p-2.5 rounded-xl transition shrink-0 ${
                       agentListening
                         ? 'bg-rose-600 text-white animate-pulse'
-                        : 'text-slate-400 hover:text-cyan-400 hover:bg-slate-800/60'
+                        : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300'
                     }`}
                   >
-                    <Icon name="mic" className="w-4 h-4" />
+                    <Icon name={agentListening ? 'mic-off' : 'mic'} className="w-4 h-4" />
                   </button>
 
-                  <input
+                  <textarea
+                    rows={1}
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && sendChat()}
-                    placeholder="اكتب رسالتك أو ارفع صورة لـ NexusAI..."
-                    className="flex-1 bg-transparent px-2 py-2 text-sm outline-none"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        sendChat();
+                      }
+                    }}
+                    placeholder="اكتب طلبك لـ NexusAI (بناء موقع، توليد صورة، برمجة، حل تمرين، أو أمن سيبراني)..."
+                    className="flex-1 bg-transparent px-2 py-2 text-sm outline-none resize-none max-h-36"
                   />
 
                   <button
+                    type="button"
                     onClick={() => sendChat()}
                     disabled={chatLoading || (!chatInput.trim() && !attachment)}
-                    className="p-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:opacity-95 text-white font-bold text-xs disabled:opacity-40 transition shrink-0"
+                    className="p-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white disabled:opacity-40 transition shrink-0"
                   >
-                    إرسال
+                    <Icon name="send" className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             </div>
           </div>
+
+          {/* CYBERSECURITY & MENTOR ACCESS CODE MODAL ('admin') */}
+          {showCyberModal && (
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs">
+              <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${cardCls}`}>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-emerald-400">
+                    <Icon name="shield-check" className="w-5 h-5" />
+                    <span>وضع الأمن السيبراني والأستاذ الشخصي</span>
+                  </h3>
+                  <button onClick={() => setShowCyberModal(false)} className="text-slate-400 hover:text-white">✕</button>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  أدخل كود التفعيل (<strong>admin</strong>) لفتح وضع الأمن السيبراني الدفاعي، فحص ثغرات الأكواد، التحليل الرقمي، وأكاديمية تعلم Linux وبناء المواقع خطوة بخطوة.
+                </p>
+
+                {cyberUnlocked ? (
+                  <div className="space-y-3">
+                    <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
+                      ✓ الوضع المتقدم مفعل بنجاح! يمكنك الآن طرح أي سؤال في الأمن السيبراني الدفاعي، لينكس، أو طلب دروس تفاعلية خطوة بخطوة.
+                    </div>
+                    <button
+                      onClick={() => {
+                        setCyberUnlocked(false);
+                        localStorage.removeItem('nexus_cyber_admin');
+                        setShowCyberModal(false);
+                      }}
+                      className="w-full py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white text-xs font-bold"
+                    >
+                      قفل الوضع المتقدم
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (cyberCodeInput.trim().toLowerCase() === 'admin') {
+                        setCyberUnlocked(true);
+                        localStorage.setItem('nexus_cyber_admin', 'true');
+                        setCyberCodeInput('');
+                        setCyberCodeError('');
+                        setShowCyberModal(false);
+                      } else {
+                        setCyberCodeError('❌ الكود غير صحيح. اكتب admin لتفعيل الوضع.');
+                      }
+                    }}
+                    className="space-y-3"
+                  >
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={cyberCodeInput}
+                      onChange={(e) => setCyberCodeInput(e.target.value)}
+                      placeholder="أدخل الكود السري (admin)..."
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm font-mono text-white outline-none focus:border-emerald-500"
+                    />
+                    {cyberCodeError && <div className="text-xs text-rose-400">{cyberCodeError}</div>}
+                    <button
+                      type="submit"
+                      className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 text-white font-bold text-sm"
+                    >
+                      تفعيل وضع CyberSec & الأستاذ
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* AGENT MEMORY MODAL */}
           {showMemoryModal && (
