@@ -55,11 +55,11 @@
     };
 
     // ========================================================================
-    // GEMINI API HELPERS
+    // GEMINI API HELPERS & AUTONOMOUS AGENT ROUTER
     // ========================================================================
     const callGeminiText = async ({ prompt, history = [], systemInstruction = '', apiKey = '', useSearch = false }) => {
       if (!apiKey.trim()) {
-        throw new Error('يرجى إدخال مفتاح Google Gemini API الخاص بك في الإعدادات (أعلى اليمين) لتفعيل الذكاء الاصطناعي.');
+        throw new Error('يرجى إدخال مفتاح Google Gemini API الخاص بك في الإعدادات (أعلى اليمين) لتفعيل الوكيل الذكي.');
       }
       const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey.trim()}`;
       const contents = [
@@ -112,6 +112,41 @@
       }
       const mimeType = part.inlineData.mimeType || 'image/png';
       return `data:${mimeType};base64,${part.inlineData.data}`;
+    };
+
+    // Autonomous Intent Classifier & Planner for the Unified AI Agent
+    const planAgentAction = async ({ userPrompt, history = [], hasExistingWebsite = false, apiKey = '' }) => {
+      const plannerInstruction = `You are the core routing brain of NexusAI, an elite all-in-one ChatGPT-style AI assistant.
+Analyze the user's message (which may be in Moroccan Darija, Arabic, French, or English) and decide which action to execute:
+1. "image" -> User wants to draw, generate, create, or design a picture, logo, photo, art, or illustration (e.g., "رسم ليا", "صاوب تصويرة", "generate image", "draw").
+2. "website" -> User wants to build, create, design, OR modify/improve an existing website, landing page, web app, or HTML page (e.g., "صاوب ليا موقع", "بناء موقع", "طور الموقع", "بدل اللون", "create a website", "landing page").
+3. "code" -> User wants programming code written, fixed, debugged, or explained in Python, JS, C++, Java, SQL, etc.
+4. "homework" -> User has a math, physics, chemistry, biology, or school homework problem to solve step-by-step.
+5. "translator" -> User explicitly asks to translate text between languages (Arabic, English, French, Spanish, etc.).
+6. "writer" -> User wants an article, essay, email, story, or summary written.
+7. "chat" -> General conversation, questions, brainstorming, or advice.
+Note: hasExistingWebsite = ${hasExistingWebsite}. If the user says "طورو", "بدل", "زيد فيه", "modify", "improve it" right after a website was generated, classify it as "website".
+
+Return ONLY valid JSON with no markdown fences:
+{
+  "tool": "image" | "website" | "code" | "homework" | "translator" | "writer" | "chat",
+  "refinedPrompt": "Detailed architectural/visual prompt in English for image or website generation, or the clean task instruction",
+  "agentThought": "Short 1-sentence explanation in the user's language"
+}`;
+
+      const raw = await callGeminiText({
+        prompt: userPrompt,
+        history: history.slice(-6),
+        systemInstruction: plannerInstruction,
+        apiKey
+      });
+
+      try {
+        const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
+        return JSON.parse(cleaned);
+      } catch {
+        return { tool: 'chat', refinedPrompt: userPrompt, agentThought: '' };
+      }
     };
 
     // ========================================================================
@@ -167,8 +202,8 @@
     // TOOLS CONFIG
     // ========================================================================
     const TOOLS = [
-      { id: 'dashboard', name: 'Dashboard', ar: 'لوحة التحكم', icon: 'layout-dashboard', color: 'from-cyan-500 to-blue-600', desc: 'All-in-one AI command center & quick launch' },
-      { id: 'chat', name: 'AI Chatbot', ar: 'المحادثة الذكية', icon: 'message-square', color: 'from-indigo-500 to-purple-600', desc: 'Context-aware multi-language assistant with memory' },
+      { id: 'agent', name: 'Unified AI Agent', ar: 'الوكيل الذكي الموحد', icon: 'bot', color: 'from-cyan-500 to-indigo-600', desc: 'One smart AI that builds websites, generates images, codes, solves homework & translates automatically' },
+      { id: 'dashboard', name: 'Tools Hub', ar: 'جميع الأدوات', icon: 'layout-dashboard', color: 'from-blue-500 to-cyan-600', desc: 'All-in-one AI command center & manual studios' },
       { id: 'website', name: 'Website Gen', ar: 'منشئ المواقع', icon: 'globe', color: 'from-emerald-500 to-teal-600', desc: 'Generate HTML/CSS/JS websites with live preview' },
       { id: 'image', name: 'Image Gen', ar: 'مولد الصور', icon: 'image', color: 'from-pink-500 to-rose-600', desc: 'Create AI art in multiple styles & aspect ratios' },
       { id: 'code', name: 'Coding AI', ar: 'مساعد البرمجة', icon: 'code-2', color: 'from-amber-500 to-orange-600', desc: 'Write, debug, explain & optimize code' },
@@ -182,17 +217,17 @@
     // ========================================================================
     // MAIN STANDALONE APP
     // ========================================================================
+    // MAIN STANDALONE APP (PURE UNIFIED CHATGPT-STYLE NEXUSAI INTERFACE)
+    // ========================================================================
     function App() {
       const [darkMode, setDarkMode] = useState(true);
-      const [uiLang, setUiLang] = useState('en');
-      const [activeTool, setActiveTool] = useState('dashboard');
       const [apiKey, setApiKey] = useState(() => localStorage.getItem('nexus_gemini_key') || '');
       const [showSettings, setShowSettings] = useState(false);
 
       // Local Persistent User Account
       const [user, setUser] = useState(() => {
         const saved = localStorage.getItem('nexus_user');
-        return saved ? JSON.parse(saved) : { name: 'Guest Explorer', email: 'local@nexusai.app', loggedIn: false };
+        return saved ? JSON.parse(saved) : { name: 'Nexus User', email: 'user@nexusai.app', loggedIn: false };
       });
       const [showAuth, setShowAuth] = useState(false);
       const [authName, setAuthName] = useState('');
@@ -206,49 +241,12 @@
       const [activeChatId, setActiveChatId] = useState(null);
       const [chatInput, setChatInput] = useState('');
       const [chatLoading, setChatLoading] = useState(false);
+      const [agentStatus, setAgentStatus] = useState('');
       const [chatError, setChatError] = useState('');
-      const [useSearch, setUseSearch] = useState(false);
-
-      // Website Generator State
-      const [sitePrompt, setSitePrompt] = useState('');
-      const [siteCode, setSiteCode] = useState('<!DOCTYPE html><html><head><script src="https://cdn.tailwindcss.com"><\/script></head><body class="bg-slate-950 text-white min-h-screen flex items-center justify-center p-8 text-center"><div><h1 class="text-3xl font-bold mb-2">NexusAI Live Website Preview</h1><p class="text-slate-400">Describe any website above and click Generate Website.</p></div></body></html>');
-      const [siteTab, setSiteTab] = useState('preview');
-      const [siteLoading, setSiteLoading] = useState(false);
-
-      // Image Generator State
-      const [imgPrompt, setImgPrompt] = useState('');
-      const [imgStyle, setImgStyle] = useState('Photorealistic 8K');
-      const [imgRatio, setImgRatio] = useState('1:1');
-      const [images, setImages] = useState([]);
-      const [imgLoading, setImgLoading] = useState(false);
-      const [imgError, setImgError] = useState('');
-
-      // Coding, Homework, Translator, Voice, Writer States
-      const [codeLang, setCodeLang] = useState('Python');
-      const [codeMode, setCodeMode] = useState('Write Code');
-      const [codeIn, setCodeIn] = useState('');
-      const [codeOut, setCodeOut] = useState('');
-      const [codeLoading, setCodeLoading] = useState(false);
-
-      const [hwSubject, setHwSubject] = useState('Mathematics');
-      const [hwIn, setHwIn] = useState('');
-      const [hwOut, setHwOut] = useState('');
-      const [hwLoading, setHwLoading] = useState(false);
-
-      const [trFrom, setTrFrom] = useState('English');
-      const [trTo, setTrTo] = useState('Arabic');
-      const [trIn, setTrIn] = useState('');
-      const [trOut, setTrOut] = useState('');
-      const [trLoading, setTrLoading] = useState(false);
-
-      const [voiceListening, setVoiceListening] = useState(false);
-      const [voiceLog, setVoiceLog] = useState([]);
-      const [voiceStatus, setVoiceStatus] = useState('Click the microphone and speak');
-
-      const [wrFormat, setWrFormat] = useState('Article');
-      const [wrIn, setWrIn] = useState('');
-      const [wrOut, setWrOut] = useState('');
-      const [wrLoading, setWrLoading] = useState(false);
+      const [agentListening, setAgentListening] = useState(false);
+      const [previewModalData, setPreviewModalData] = useState(null); // { html: string, tab: 'preview' | 'code' }
+      const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
+      const messagesEndRef = useRef(null);
 
       useEffect(() => {
         document.documentElement.classList.toggle('dark', darkMode);
@@ -264,12 +262,29 @@
 
       const activeChat = chats.find((c) => c.id === activeChatId) || null;
 
+      useEffect(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, [activeChat?.messages, chatLoading]);
+
+      // Find the latest generated website in the current thread for iterative improvements
+      const latestWebsiteInChat = useMemo(() => {
+        if (!activeChat?.messages) return null;
+        for (let i = activeChat.messages.length - 1; i >= 0; i--) {
+          if (activeChat.messages[i].websiteHtml) return activeChat.messages[i].websiteHtml;
+        }
+        return null;
+      }, [activeChat]);
+
+      // ======================================================================
+      // UNIFIED AUTONOMOUS AI ENGINE (CHATGPT-STYLE SINGLE INTERFACE)
+      // ======================================================================
       const sendChat = async (overrideText) => {
         const text = (overrideText ?? chatInput).trim();
         if (!text || chatLoading) return;
         setChatInput('');
         setChatError('');
         setChatLoading(true);
+        setAgentStatus('NexusAI يفكر في طلبك...');
 
         let id = activeChatId;
         let currentMsgs = activeChat ? [...activeChat.messages] : [];
@@ -278,7 +293,7 @@
 
         if (!id) {
           id = 'chat_' + Date.now();
-          const newChat = { id, title: text.slice(0, 38), messages: currentMsgs };
+          const newChat = { id, title: text.slice(0, 42), messages: currentMsgs };
           setChats((prev) => [newChat, ...prev]);
           setActiveChatId(id);
         } else {
@@ -286,14 +301,106 @@
         }
 
         try {
-          const reply = await callGeminiText({
-            prompt: text,
-            history: currentMsgs.slice(0, -1).slice(-10),
-            systemInstruction: 'You are NexusAI, an advanced multilingual AI assistant. Format responses cleanly with Markdown.',
-            apiKey,
-            useSearch
+          const plan = await planAgentAction({
+            userPrompt: text,
+            history: currentMsgs.slice(0, -1),
+            hasExistingWebsite: Boolean(latestWebsiteInChat),
+            apiKey
           });
-          const botMsg = { id: Date.now() + 'a', role: 'assistant', content: reply };
+
+          const selectedTool = plan.tool || 'chat';
+          const refinedPrompt = plan.refinedPrompt || text;
+
+          let botMsg = {
+            id: Date.now() + 'a',
+            role: 'assistant',
+            toolUsed: selectedTool,
+            content: ''
+          };
+
+          if (selectedTool === 'image') {
+            setAgentStatus('🎨 جاري تصميم وتوليد الصورة بدقة عالية...');
+            const imageUrl = await callGeminiImage({
+              prompt: `${refinedPrompt}, ultra high resolution, masterpiece, cinematic lighting, highly detailed`,
+              aspectRatio: '1:1',
+              apiKey
+            });
+            botMsg.content = `تفضل، ها هي الصورة اللي طلبتي:`;
+            botMsg.imageUrl = imageUrl;
+          } else if (selectedTool === 'website') {
+            setAgentStatus('🌐 جاري هندسة وتطوير الموقع الكامل باحترافية عالية...');
+            const websiteSystemPrompt = `You are a Principal Full-Stack Web Architect & Award-Winning UI/UX Designer (Awwwards / Stripe / Apple caliber).
+Build a complete, ultra-modern, visually stunning, interactive single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"><\/script>), Google Fonts ('Inter' & 'Cairo' for Arabic support), and rich vanilla JavaScript.
+
+CRITICAL QUALITY STANDARDS:
+1. NEVER build a basic, empty, or ugly page. Every section must look like a $10,000 agency product:
+   - Sticky glassmorphism navigation bar with mobile menu toggle & CTA button.
+   - High-impact Hero section with gradient accents, clear typography, primary/secondary buttons, and interactive visual cards or stats.
+   - Rich, realistic content tailored to the user's language (if the user asked in Arabic/Darija, write crisp, natural Arabic UI copy with dir="rtl" and Cairo font; if English/French, match their language).
+   - Multiple complete sections: Features/Services Grid, Interactive Showcase/Filterable Gallery or Pricing Toggle (Monthly/Yearly), Testimonials, Interactive Contact/Booking Form with real JS validation & confirmation toast, and a structured Footer.
+   - Smooth CSS animations, hover transitions, glass cards, and clean SVG icons (inline SVG only, NO broken external image URLs—use rich CSS gradients, SVG illustrations, or https://images.unsplash.com/photo-1550745165-9bc0b252726f?auto=format&fit=crop&w=1200&q=80 style reliable visuals).
+2. If existing HTML is provided below, upgrade and modify it seamlessly according to the user's new request while keeping all interactive features working.
+3. Output ONLY raw, valid HTML starting with <!DOCTYPE html> and ending with </html>. NO markdown backticks.`;
+
+            const buildPrompt = latestWebsiteInChat
+              ? `User request to update/improve the existing website: "${text}" (${refinedPrompt}).\n\nExisting Website HTML to upgrade:\n${latestWebsiteInChat}`
+              : `Build an extraordinary, complete, interactive website for: "${text}" (${refinedPrompt}).`;
+
+            const rawHtml = await callGeminiText({
+              prompt: buildPrompt,
+              systemInstruction: websiteSystemPrompt,
+              apiKey
+            });
+
+            const cleanHtml = rawHtml
+              .replace(/^```html\s*/i, '')
+              .replace(/^```\s*/i, '')
+              .replace(/```\s*$/i, '')
+              .trim();
+
+            botMsg.content = `تم تطوير وبناء الموقع بالكامل بتصميم عصري متجاوب وتفاعلي. يمكنك معاينته مباشرة أدناه، أو طلب أي تعديل عليه (مثلاً: *"بدل الألوان"* أو *"زيد قسم الأسعار"*).`;
+            botMsg.websiteHtml = cleanHtml;
+          } else if (selectedTool === 'code') {
+            setAgentStatus('💻 جاري كتابة الكود البرمجي مع الشرح...');
+            botMsg.content = await callGeminiText({
+              prompt: text,
+              history: currentMsgs.slice(0, -1).slice(-8),
+              systemInstruction: 'You are an expert software engineer. Write clean, well-structured, production-ready code with clear explanations in the user’s language.',
+              apiKey
+            });
+          } else if (selectedTool === 'homework') {
+            setAgentStatus('🎓 جاري حل التمرين خطوة بخطوة...');
+            botMsg.content = await callGeminiText({
+              prompt: text,
+              history: currentMsgs.slice(0, -1).slice(-8),
+              systemInstruction: 'You are an expert academic tutor. Solve the problem step by step with clear formulas and final verified answer in the user’s language.',
+              apiKey
+            });
+          } else if (selectedTool === 'translator') {
+            setAgentStatus('🌍 جاري الترجمة بدقة...');
+            botMsg.content = await callGeminiText({
+              prompt: text,
+              systemInstruction: 'You are a native-level multilingual translator (Arabic, Moroccan Darija, English, French, Spanish). Translate accurately and naturally.',
+              apiKey
+            });
+          } else if (selectedTool === 'writer') {
+            setAgentStatus('✍️ جاري صياغة المحتوى...');
+            botMsg.content = await callGeminiText({
+              prompt: text,
+              history: currentMsgs.slice(0, -1).slice(-8),
+              systemInstruction: 'You are a professional writer and editor. Write polished, engaging content matching the user’s requested format and language.',
+              apiKey
+            });
+          } else {
+            setAgentStatus('💬 NexusAI يكتب الرد...');
+            botMsg.content = await callGeminiText({
+              prompt: text,
+              history: currentMsgs.slice(0, -1).slice(-12),
+              systemInstruction: 'You are NexusAI, an intelligent, friendly, all-in-one AI assistant like ChatGPT. Understand Moroccan Darija, Arabic, French, and English fluently. Give clear, smart, well-structured answers.',
+              apiKey
+            });
+          }
+
           setChats((prev) =>
             prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c))
           );
@@ -301,545 +408,414 @@
           setChatError(err.message);
         } finally {
           setChatLoading(false);
+          setAgentStatus('');
         }
       };
 
-      const generateWebsite = async (e) => {
-        e.preventDefault();
-        if (!sitePrompt.trim() || siteLoading) return;
-        setSiteLoading(true);
-        try {
-          const raw = await callGeminiText({
-            prompt: `Build a complete responsive single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"><\/script>) and vanilla JS for: ${sitePrompt}. Return ONLY raw HTML starting with <!DOCTYPE html> without markdown backticks.`,
-            apiKey
-          });
-          setSiteCode(raw.replace(/^```html\s*/i, '').replace(/```\s*$/i, '').trim());
-          setSiteTab('preview');
-        } catch (err) {
-          alert(err.message);
-        } finally {
-          setSiteLoading(false);
-        }
-      };
-
-      const generateImage = async (e) => {
-        e.preventDefault();
-        if (!imgPrompt.trim() || imgLoading) return;
-        setImgLoading(true);
-        setImgError('');
-        try {
-          const url = await callGeminiImage({
-            prompt: `${imgPrompt}, ${imgStyle} style, high detail`,
-            aspectRatio: imgRatio,
-            apiKey
-          });
-          setImages((prev) => [{ id: Date.now(), url, prompt: imgPrompt, style: imgStyle }, ...prev]);
-        } catch (err) {
-          setImgError(err.message);
-        } finally {
-          setImgLoading(false);
-        }
-      };
-
-      const startVoice = () => {
+      const startAgentVoiceInput = () => {
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SR) {
-          setVoiceStatus('Speech recognition not supported in this browser. Use Chrome or Edge.');
+          setChatError('المتصفح لا يدعم التسجيل الصوتي. استعمل Chrome أو Edge.');
           return;
         }
         const rec = new SR();
-        rec.lang = uiLang === 'ar' ? 'ar-SA' : 'en-US';
-        rec.onstart = () => {
-          setVoiceListening(true);
-          setVoiceStatus('Listening...');
-        };
-        rec.onresult = async (e) => {
+        rec.lang = 'ar-MA';
+        rec.onstart = () => setAgentListening(true);
+        rec.onresult = (e) => {
           const spoken = e.results[0][0].transcript;
-          setVoiceListening(false);
-          setVoiceLog((prev) => [...prev, { role: 'user', text: spoken }]);
-          setVoiceStatus('Thinking...');
-          try {
-            const reply = await callGeminiText({
-              prompt: spoken,
-              systemInstruction: 'Reply concisely in 2-3 spoken sentences without markdown symbols.',
-              apiKey
-            });
-            setVoiceLog((prev) => [...prev, { role: 'ai', text: reply }]);
-            setVoiceStatus('Speaking...');
-            const u = new SpeechSynthesisUtterance(reply);
-            u.onend = () => setVoiceStatus('Tap microphone to speak again');
-            window.speechSynthesis.speak(u);
-          } catch (err) {
-            setVoiceStatus(err.message);
-          }
+          setAgentListening(false);
+          sendChat(spoken);
         };
-        rec.onerror = () => setVoiceListening(false);
+        rec.onerror = () => setAgentListening(false);
+        rec.onend = () => setAgentListening(false);
         rec.start();
       };
 
+      const speakText = (text) => {
+        if (!('speechSynthesis' in window)) return;
+        window.speechSynthesis.cancel();
+        const clean = text.replace(/[#*`]/g, '');
+        const u = new SpeechSynthesisUtterance(clean);
+        u.lang = /[\u0600-\u06FF]/.test(clean) ? 'ar-SA' : 'en-US';
+        window.speechSynthesis.speak(u);
+      };
+
       const cardCls = darkMode
-        ? 'bg-slate-900/80 border-slate-800 text-slate-100'
+        ? 'bg-[#0b101d] border-slate-800/80 text-slate-100'
         : 'bg-white border-slate-200 text-slate-900 shadow-sm';
 
       return (
-        <div className={`min-h-screen flex flex-col ${darkMode ? 'bg-[#060913] text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-          {/* TOP NAVBAR */}
-          <header className={`sticky top-0 z-30 border-b px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md ${darkMode ? 'bg-[#0b101d]/90 border-slate-800' : 'bg-white/90 border-slate-200'}`}>
-            <div onClick={() => setActiveTool('dashboard')} className="flex items-center gap-2.5 cursor-pointer shrink-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-lg">
-                <Icon name="cpu" className="w-5 h-5" />
+        <div className={`h-screen flex overflow-hidden ${darkMode ? 'bg-[#060913] text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+          {/* Mobile Sidebar Backdrop */}
+          {sidebarMobileOpen && (
+            <div
+              onClick={() => setSidebarMobileOpen(false)}
+              className="fixed inset-0 bg-black/60 z-30 md:hidden backdrop-blur-xs"
+            />
+          )}
+
+          {/* ============================================================== */}
+          {/* CLEAN CHATGPT-STYLE SIDEBAR (ONLY CHATS, ACCOUNT & SETTINGS)   */}
+          {/* ============================================================== */}
+          <aside
+            className={`fixed md:static inset-y-0 left-0 z-40 w-72 border-r flex flex-col transition-transform duration-300 ${cardCls} ${
+              sidebarMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+            }`}
+          >
+            {/* Brand & New Chat */}
+            <div className="p-4 border-b border-slate-800/70 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-cyan-500/20">
+                    <Icon name="sparkles" className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="font-extrabold text-lg leading-none tracking-tight">
+                      Nexus<span className="text-cyan-400">AI</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">All-in-One Intelligent AI</div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSidebarMobileOpen(false)}
+                  className="md:hidden p-1.5 text-slate-400 hover:text-white"
+                >
+                  ✕
+                </button>
               </div>
-              <div>
-                <div className="font-extrabold text-lg leading-none">Nexus<span className="text-cyan-500">AI</span></div>
-                <div className="text-[10px] text-slate-400 uppercase tracking-wider">Standalone Studio</div>
-              </div>
+
+              <button
+                onClick={() => {
+                  setActiveChatId(null);
+                  setSidebarMobileOpen(false);
+                }}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition"
+              >
+                <Icon name="plus" className="w-4 h-4" />
+                <span>محادثة جديدة / New Chat</span>
+              </button>
             </div>
 
-            {/* Tool Switcher Pills */}
-            <nav className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
-              {TOOLS.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => {
-                    if (t.id === 'chat' && activeTool === 'chat') setActiveChatId(null);
-                    setActiveTool(t.id);
-                  }}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition ${
-                    activeTool === t.id
-                      ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow'
-                      : darkMode
-                      ? 'text-slate-400 hover:text-white hover:bg-slate-800'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Icon name={t.icon} className="w-3.5 h-3.5" />
-                  <span>{uiLang === 'ar' ? t.ar : t.name}</span>
-                </button>
-              ))}
-            </nav>
+            {/* Saved Conversations List */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400 uppercase px-2 mb-2">
+                المحادثات السابقة ({chats.length})
+              </div>
+              {chats.length === 0 ? (
+                <div className="text-xs text-slate-500 text-center py-8">
+                  لا توجد محادثات محفوظة بعد
+                </div>
+              ) : (
+                chats.map((c) => (
+                  <div
+                    key={c.id}
+                    onClick={() => {
+                      setActiveChatId(c.id);
+                      setSidebarMobileOpen(false);
+                    }}
+                    className={`group flex items-center justify-between px-3 py-2.5 rounded-xl text-xs cursor-pointer transition ${
+                      activeChatId === c.id
+                        ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <Icon name="message-square" className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                      <span className="truncate">{c.title}</span>
+                    </div>
+                    <div className="hidden group-hover:flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next = prompt('تغيير اسم المحادثة:', c.title);
+                          if (next && next.trim()) {
+                            setChats((prev) => prev.map((x) => (x.id === c.id ? { ...x, title: next.trim() } : x)));
+                          }
+                        }}
+                        className="text-slate-400 hover:text-cyan-400"
+                        title="تغيير الاسم"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setChats((prev) => prev.filter((x) => x.id !== c.id));
+                          if (activeChatId === c.id) setActiveChatId(null);
+                        }}
+                        className="text-slate-400 hover:text-rose-400"
+                        title="حذف"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
 
-            {/* Right Actions */}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => setUiLang(uiLang === 'en' ? 'ar' : 'en')}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-700/60 text-cyan-400"
-              >
-                {uiLang === 'en' ? 'العربية' : 'EN'}
-              </button>
-              <button
-                onClick={() => setDarkMode(!darkMode)}
-                className="p-2 rounded-lg border border-slate-700/60"
-                title="Toggle Dark/Light Mode"
-              >
-                <Icon name={darkMode ? 'sun' : 'moon'} className="w-4 h-4 text-amber-400" />
-              </button>
-              <button
-                onClick={() => setShowAuth(true)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 text-indigo-400 border border-indigo-500/30"
-              >
-                {user.loggedIn ? user.name : 'Account'}
-              </button>
+            {/* Bottom Account, Theme & API Key Controls */}
+            <div className="p-3 border-t border-slate-800/70 space-y-2">
               <button
                 onClick={() => setShowSettings(true)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold ${
-                  apiKey ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse'
+                className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
+                  apiKey
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40 animate-pulse'
                 }`}
               >
-                <Icon name="key" className="w-3.5 h-3.5" />
-                <span>{apiKey ? 'API Ready' : 'Set API Key'}</span>
+                <span className="flex items-center gap-2">
+                  <Icon name="key" className="w-3.5 h-3.5" />
+                  <span>{apiKey ? 'مفتاح Gemini مفعل' : 'أدخل مفتاح API هنا'}</span>
+                </span>
+                <span>⚙️</span>
               </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowAuth(true)}
+                  className="flex-1 py-2 px-3 rounded-xl text-xs font-semibold bg-slate-800/80 hover:bg-slate-800 text-slate-200 flex items-center gap-2 truncate"
+                >
+                  <Icon name="user" className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="truncate">{user.loggedIn ? user.name : 'الحساب'}</span>
+                </button>
+                <button
+                  onClick={() => setDarkMode(!darkMode)}
+                  className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-amber-400"
+                  title="تغيير الوضع الليلي/النهاري"
+                >
+                  <Icon name={darkMode ? 'sun' : 'moon'} className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-          </header>
+          </aside>
 
           {/* ============================================================== */}
-          {/* WORKSPACE VIEWS                                                */}
+          {/* MAIN UNIFIED NEXUSAI CONVERSATION CANVAS                       */}
           {/* ============================================================== */}
-          <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6">
-            {/* 1. DASHBOARD */}
-            {activeTool === 'dashboard' && (
-              <div className="space-y-8">
-                <div className="rounded-3xl p-8 bg-gradient-to-br from-slate-900 via-[#0d1528] to-indigo-950 border border-cyan-500/20 text-white shadow-2xl space-y-4">
-                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                    All-in-One Standalone AI SaaS Platform
+          <div className="flex-1 flex flex-col min-w-0 h-full">
+            {/* Minimal Top Bar */}
+            <header className={`px-4 py-3 border-b flex items-center justify-between ${darkMode ? 'bg-[#090e1a]/90 border-slate-800/70' : 'bg-white border-slate-200'}`}>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => setSidebarMobileOpen(true)}
+                  className="md:hidden p-2 rounded-lg bg-slate-800/70 text-cyan-400"
+                >
+                  <Icon name="menu" className="w-4 h-4" />
+                </button>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-sm sm:text-base">NexusAI</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                    3.5 Flash
                   </span>
-                  <h1 className="text-3xl sm:text-5xl font-extrabold">
-                    Create, Code, Design & Solve with <span className="text-cyan-400">NexusAI</span>
-                  </h1>
-                  <p className="text-slate-300 text-sm max-w-2xl">
-                    Single-file portable AI suite with Chatbot, Live Website Builder, Image Generator, Coding Studio, Homework Solver, Translator, Voice Assistant, and Writing Studio.
-                  </p>
-                  {!apiKey && (
-                    <button
-                      onClick={() => setShowSettings(true)}
-                      className="px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 transition"
-                    >
-                      Step 1: Add Your Free Google Gemini API Key to Start
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {TOOLS.filter((t) => t.id !== 'dashboard').map((t) => (
-                    <div
-                      key={t.id}
-                      onClick={() => setActiveTool(t.id)}
-                      className={`p-5 rounded-2xl border cursor-pointer hover:border-cyan-500/60 transition flex flex-col justify-between ${cardCls}`}
-                    >
-                      <div>
-                        <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${t.color} flex items-center justify-center text-white mb-4 shadow-lg`}>
-                          <Icon name={t.icon} className="w-5 h-5" />
-                        </div>
-                        <h3 className="font-bold text-base">{uiLang === 'ar' ? t.ar : t.name}</h3>
-                        <p className="text-xs text-slate-400 mt-1">{t.desc}</p>
-                      </div>
-                      <div className="mt-4 text-xs font-semibold text-cyan-400">Launch Tool →</div>
-                    </div>
-                  ))}
                 </div>
               </div>
-            )}
 
-            {/* 2. AI CHATBOT */}
-            {activeTool === 'chat' && (
-              <div className={`rounded-2xl border flex flex-col h-[78vh] ${cardCls}`}>
-                <div className="p-4 border-b border-slate-800/60 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setActiveChatId(null)}
-                      className="px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-500/20 text-cyan-400"
-                    >
-                      + New Chat
-                    </button>
-                    <span className="font-bold text-sm">{activeChat?.title || 'New Conversation'}</span>
+              {!apiKey && (
+                <button
+                  onClick={() => setShowSettings(true)}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 transition"
+                >
+                  تفعيل مفتاح API
+                </button>
+              )}
+            </header>
+
+            {/* Messages Feed */}
+            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+              <div className="max-w-3xl mx-auto space-y-6">
+                {(!activeChat || activeChat.messages.length === 0) && (
+                  <div className="min-h-[62vh] flex flex-col items-center justify-center text-center space-y-6">
+                    <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-2xl shadow-cyan-500/25">
+                      <Icon name="sparkles" className="w-8 h-8" />
+                    </div>
+                    <div className="space-y-2 max-w-xl">
+                      <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight">
+                        كيفاش نقدر نعاونك اليوم؟
+                      </h1>
+                      <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                        تحدث مع <strong className="text-cyan-400">NexusAI</strong> بشكل طبيعي بحال ChatGPT: اطلب بناء موقع ويب احترافي، رسم صورة، كتابة كود، حل تمرين، أو ترجمة — كلشي فهاد البلاصة.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-right" dir="rtl">
+                      {[
+                        { icon: '🌐', text: 'صاوب ليا موقع إلكتروني احترافي لوكالة تسويق رقمي مع الأسعار ونموذج تواصل' },
+                        { icon: '🎨', text: 'رسم ليا صورة مدينة مستقبلية في المغرب عند غروب الشمس بجودة عالية' },
+                        { icon: '💻', text: 'اكتب ليا كود Python احترافي مع الشرح المبسط' },
+                        { icon: '🎓', text: 'حل ليا هاد المعادلة خطوة بخطوة: 3x² - 12x + 9 = 0' }
+                      ].map((item, idx) => (
+                        <button
+                          key={idx}
+                          onClick={() => sendChat(item.text)}
+                          className={`p-4 rounded-2xl border text-right transition hover:border-cyan-500/60 flex items-start gap-3 ${
+                            darkMode ? 'bg-slate-900/60 border-slate-800/80' : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <span className="text-lg shrink-0">{item.icon}</span>
+                          <span className="text-xs sm:text-sm text-slate-300 leading-relaxed">{item.text}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                )}
+
+                {activeChat?.messages.map((m) => (
+                  <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    <div
+                      className={`max-w-[92%] sm:max-w-[85%] rounded-2xl p-4 sm:p-5 space-y-3 ${
+                        m.role === 'user'
+                          ? 'bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-lg'
+                          : darkMode
+                          ? 'bg-slate-900/90 border border-slate-800 text-slate-100'
+                          : 'bg-white border border-slate-200 text-slate-900 shadow-sm'
+                      }`}
+                    >
+                      {m.role === 'assistant' && (
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 pb-1 border-b border-slate-800/60">
+                          <span className="font-bold text-cyan-400 flex items-center gap-1.5">
+                            <Icon name="sparkles" className="w-3.5 h-3.5" />
+                            <span>NexusAI</span>
+                          </span>
+                          <button
+                            onClick={() => speakText(m.content)}
+                            className="hover:text-cyan-400 flex items-center gap-1 transition"
+                          >
+                            <Icon name="volume-2" className="w-3.5 h-3.5" />
+                            <span>استماع</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {m.role === 'user' ? (
+                        <div className="text-sm whitespace-pre-wrap leading-relaxed">{m.content}</div>
+                      ) : (
+                        <MarkdownView content={m.content} darkMode={darkMode} />
+                      )}
+
+                      {/* Generated Image Inside Conversation */}
+                      {m.imageUrl && (
+                        <div className="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 p-2 space-y-2">
+                          <img src={m.imageUrl} alt="NexusAI Generated" className="w-full max-h-[420px] object-contain rounded-lg" />
+                          <div className="flex justify-end">
+                            <a
+                              href={m.imageUrl}
+                              download={`nexusai-image-${Date.now()}.png`}
+                              className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold"
+                            >
+                              ⬇️ تحميل الصورة (PNG)
+                            </a>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Live Interactive Website Preview Inside Conversation */}
+                      {m.websiteHtml && (
+                        <div className="rounded-2xl overflow-hidden border border-emerald-500/40 bg-slate-950 shadow-xl">
+                          <div className="px-3.5 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                              <Icon name="globe" className="w-3.5 h-3.5" />
+                              <span>معاينة حية للموقع</span>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => setPreviewModalData({ html: m.websiteHtml, tab: 'preview' })}
+                                className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 font-semibold"
+                              >
+                                🔍 تكبير / تعديل الكود
+                              </button>
+                              <button
+                                onClick={() => {
+                                  const a = document.createElement('a');
+                                  a.href = URL.createObjectURL(new Blob([m.websiteHtml], { type: 'text/html' }));
+                                  a.download = 'nexusai-website.html';
+                                  a.click();
+                                }}
+                                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-bold"
+                              >
+                                ⬇️ تحميل HTML
+                              </button>
+                            </div>
+                          </div>
+                          <iframe
+                            title="NexusAI Website Preview"
+                            srcDoc={m.websiteHtml}
+                            className="w-full h-80 sm:h-96 bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {chatLoading && (
+                  <div className="flex items-center gap-2.5 text-xs text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 px-4 py-3 rounded-2xl w-fit animate-pulse">
+                    <Icon name="loader-2" className="w-4 h-4 animate-spin" />
+                    <span>{agentStatus || 'NexusAI يفكر...'}</span>
+                  </div>
+                )}
+
+                {chatError && (
+                  <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs">
+                    {chatError}
+                  </div>
+                )}
+
+                <div ref={messagesEndRef} />
+              </div>
+            </div>
+
+            {/* Clean ChatGPT-Style Bottom Input Bar */}
+            <div className="p-3 sm:p-5 border-t border-slate-800/60">
+              <div className="max-w-3xl mx-auto">
+                <div
+                  className={`flex items-center gap-2 p-2 rounded-2xl border transition focus-within:border-cyan-500 shadow-xl ${
+                    darkMode ? 'bg-[#0b101d] border-slate-800' : 'bg-white border-slate-300'
+                  }`}
+                >
                   <button
-                    onClick={() => setUseSearch(!useSearch)}
-                    className={`px-3 py-1 rounded-full text-xs border ${useSearch ? 'border-cyan-500 text-cyan-400 bg-cyan-500/10' : 'border-slate-700 text-slate-400'}`}
+                    onClick={startAgentVoiceInput}
+                    title="تحدث بالصوت"
+                    className={`p-2.5 rounded-xl transition shrink-0 ${
+                      agentListening
+                        ? 'bg-rose-600 text-white animate-pulse'
+                        : 'text-slate-400 hover:text-cyan-400 hover:bg-slate-800/60'
+                    }`}
                   >
-                    Web Search: {useSearch ? 'ON' : 'OFF'}
+                    <Icon name="mic" className="w-4 h-4" />
                   </button>
-                </div>
 
-                <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                  {(!activeChat || activeChat.messages.length === 0) && (
-                    <div className="text-center text-slate-400 py-16 text-sm">
-                      Ask anything in English, Arabic, French, or Spanish. NexusAI remembers your conversation context.
-                    </div>
-                  )}
-                  {activeChat?.messages.map((m) => (
-                    <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                      <div className={`max-w-[80%] rounded-2xl px-4 py-3 ${m.role === 'user' ? 'bg-indigo-600 text-white' : 'bg-slate-800/80 border border-slate-700'}`}>
-                        {m.role === 'user' ? m.content : <MarkdownView content={m.content} darkMode={darkMode} />}
-                      </div>
-                    </div>
-                  ))}
-                  {chatLoading && <div className="text-xs text-cyan-400 animate-pulse">NexusAI is thinking...</div>}
-                  {chatError && <div className="p-3 rounded-xl bg-rose-500/20 text-rose-300 text-xs">{chatError}</div>}
-                </div>
-
-                <div className="p-3 border-t border-slate-800/60 flex gap-2">
                   <input
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && sendChat()}
-                    placeholder="Type your message..."
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none focus:border-cyan-500"
+                    placeholder="اكتب رسالتك لـ NexusAI (بناء موقع، رسم صورة، كود، تمرين، ترجمة)..."
+                    className="flex-1 bg-transparent px-2 py-2 text-sm outline-none"
                   />
+
                   <button
                     onClick={() => sendChat()}
-                    disabled={chatLoading}
-                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-semibold text-sm"
+                    disabled={chatLoading || !chatInput.trim()}
+                    className="p-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:opacity-95 text-white font-bold text-xs disabled:opacity-40 transition shrink-0"
                   >
-                    Send
+                    إرسال
                   </button>
                 </div>
               </div>
-            )}
-
-            {/* 3. WEBSITE GENERATOR */}
-            {activeTool === 'website' && (
-              <div className="space-y-4">
-                <form onSubmit={generateWebsite} className={`p-4 rounded-2xl border flex flex-col sm:flex-row gap-2 ${cardCls}`}>
-                  <input
-                    value={sitePrompt}
-                    onChange={(e) => setSitePrompt(e.target.value)}
-                    placeholder="Describe your website (e.g., Modern AI agency landing page with pricing)..."
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none"
-                  />
-                  <button disabled={siteLoading} className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-sm">
-                    {siteLoading ? 'Building...' : 'Generate Website'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const a = document.createElement('a');
-                      a.href = URL.createObjectURL(new Blob([siteCode], { type: 'text/html' }));
-                      a.download = 'website.html';
-                      a.click();
-                    }}
-                    className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-semibold"
-                  >
-                    Download HTML
-                  </button>
-                </form>
-
-                <div className={`rounded-2xl border overflow-hidden ${cardCls}`}>
-                  <div className="px-4 py-2 bg-slate-900 border-b border-slate-800 flex gap-2">
-                    <button onClick={() => setSiteTab('preview')} className={`px-3 py-1 rounded text-xs font-bold ${siteTab === 'preview' ? 'bg-emerald-500 text-white' : 'text-slate-400'}`}>Live Preview</button>
-                    <button onClick={() => setSiteTab('code')} className={`px-3 py-1 rounded text-xs font-bold ${siteTab === 'code' ? 'bg-emerald-500 text-white' : 'text-slate-400'}`}>Code Editor</button>
-                  </div>
-                  {siteTab === 'preview' ? (
-                    <iframe title="Preview" srcDoc={siteCode} className="w-full h-[520px] bg-white" />
-                  ) : (
-                    <textarea value={siteCode} onChange={(e) => setSiteCode(e.target.value)} className="w-full h-[520px] p-4 bg-slate-950 text-emerald-300 font-mono text-xs outline-none" />
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 4. IMAGE GENERATOR */}
-            {activeTool === 'image' && (
-              <div className="space-y-6">
-                <form onSubmit={generateImage} className={`p-5 rounded-2xl border space-y-3 ${cardCls}`}>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      value={imgPrompt}
-                      onChange={(e) => setImgPrompt(e.target.value)}
-                      placeholder="Describe the image you want to create..."
-                      className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none"
-                    />
-                    <select value={imgStyle} onChange={(e) => setImgStyle(e.target.value)} className="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-pink-400 font-semibold">
-                      {['Photorealistic 8K', 'Cyberpunk', '3D Render', 'Anime', 'Oil Painting', 'Vector Art'].map((s) => <option key={s}>{s}</option>)}
-                    </select>
-                    <select value={imgRatio} onChange={(e) => setImgRatio(e.target.value)} className="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-cyan-400 font-semibold">
-                      {['1:1', '16:9', '9:16', '4:3'].map((r) => <option key={r}>{r}</option>)}
-                    </select>
-                    <button disabled={imgLoading} className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 text-white font-bold text-sm">
-                      {imgLoading ? 'Generating...' : 'Generate Image'}
-                    </button>
-                  </div>
-                  {imgError && <div className="text-xs text-rose-400">{imgError}</div>}
-                </form>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {images.map((im, i) => (
-                    <div key={im.id} className={`rounded-2xl border overflow-hidden ${cardCls}`}>
-                      <img src={im.url} alt={im.prompt} className="w-full aspect-square object-cover bg-slate-950" />
-                      <div className="p-3 flex items-center justify-between gap-2">
-                        <span className="text-xs truncate">{im.prompt}</span>
-                        <a href={im.url} download={`nexusai-${i + 1}.png`} className="px-3 py-1 rounded-lg bg-pink-600 text-white text-xs font-bold shrink-0">Save</a>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* 5. CODING ASSISTANT */}
-            {activeTool === 'code' && (
-              <div className="space-y-4">
-                <div className={`p-5 rounded-2xl border space-y-3 ${cardCls}`}>
-                  <div className="flex gap-2">
-                    <select value={codeLang} onChange={(e) => setCodeLang(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-amber-400 font-bold">
-                      {['Python', 'JavaScript', 'HTML/CSS', 'Java', 'C++', 'TypeScript', 'SQL'].map((l) => <option key={l}>{l}</option>)}
-                    </select>
-                    <select value={codeMode} onChange={(e) => setCodeMode(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-cyan-400 font-bold">
-                      {['Write Code', 'Debug & Fix', 'Explain Code', 'Improve & Optimize'].map((m) => <option key={m}>{m}</option>)}
-                    </select>
-                  </div>
-                  <textarea rows={5} value={codeIn} onChange={(e) => setCodeIn(e.target.value)} placeholder="Describe what to build or paste code to debug/explain..." className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-white outline-none" />
-                  <button
-                    onClick={async () => {
-                      if (!codeIn.trim()) return;
-                      setCodeLoading(true);
-                      try {
-                        const res = await callGeminiText({ prompt: `Language: ${codeLang}\nTask: ${codeMode}\n\n${codeIn}`, apiKey });
-                        setCodeOut(res);
-                      } catch (e) { setCodeOut(e.message); }
-                      setCodeLoading(false);
-                    }}
-                    className="px-5 py-2.5 rounded-xl bg-amber-600 text-white font-bold text-sm"
-                  >
-                    {codeLoading ? 'Processing...' : `Run ${codeMode}`}
-                  </button>
-                </div>
-                {codeOut && <div className={`p-5 rounded-2xl border ${cardCls}`}><MarkdownView content={codeOut} darkMode={darkMode} /></div>}
-              </div>
-            )}
-
-            {/* 6. HOMEWORK ASSISTANT */}
-            {activeTool === 'homework' && (
-              <div className="space-y-4">
-                <div className={`p-5 rounded-2xl border space-y-3 ${cardCls}`}>
-                  <div className="flex flex-wrap gap-1.5">
-                    {['Mathematics', 'Physics', 'Chemistry', 'Biology', 'History', 'Languages'].map((s) => (
-                      <button key={s} onClick={() => setHwSubject(s)} className={`px-3 py-1 rounded-lg text-xs font-bold border ${hwSubject === s ? 'border-violet-500 text-violet-400 bg-violet-500/15' : 'border-slate-800 text-slate-400'}`}>{s}</button>
-                    ))}
-                  </div>
-                  <textarea rows={4} value={hwIn} onChange={(e) => setHwIn(e.target.value)} placeholder={`Enter your ${hwSubject} problem...`} className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none" />
-                  <button
-                    onClick={async () => {
-                      if (!hwIn.trim()) return;
-                      setHwLoading(true);
-                      try {
-                        const res = await callGeminiText({ prompt: `Solve step by step (${hwSubject}):\n${hwIn}`, apiKey });
-                        setHwOut(res);
-                      } catch (e) { setHwOut(e.message); }
-                      setHwLoading(false);
-                    }}
-                    className="px-5 py-2.5 rounded-xl bg-violet-600 text-white font-bold text-sm"
-                  >
-                    {hwLoading ? 'Solving...' : 'Solve Step-by-Step'}
-                  </button>
-                </div>
-                {hwOut && <div className={`p-5 rounded-2xl border ${cardCls}`}><MarkdownView content={hwOut} darkMode={darkMode} /></div>}
-              </div>
-            )}
-
-            {/* 7. TRANSLATOR */}
-            {activeTool === 'translator' && (
-              <div className={`p-5 rounded-2xl border space-y-4 ${cardCls}`}>
-                <div className="flex gap-3">
-                  <select value={trFrom} onChange={(e) => setTrFrom(e.target.value)} className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white">
-                    {['English', 'Arabic', 'French', 'Spanish', 'German'].map((l) => <option key={l}>{l}</option>)}
-                  </select>
-                  <select value={trTo} onChange={(e) => setTrTo(e.target.value)} className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white">
-                    {['Arabic', 'English', 'French', 'Spanish', 'German'].map((l) => <option key={l}>{l}</option>)}
-                  </select>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <textarea dir={trFrom === 'Arabic' ? 'rtl' : 'ltr'} rows={5} value={trIn} onChange={(e) => setTrIn(e.target.value)} placeholder="Enter text..." className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none" />
-                  <div dir={trTo === 'Arabic' ? 'rtl' : 'ltr'} className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-sm whitespace-pre-wrap">{trLoading ? 'Translating...' : trOut}</div>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    onClick={async () => {
-                      if (!trIn.trim()) return;
-                      setTrLoading(true);
-                      try {
-                        const res = await callGeminiText({ prompt: `Translate from ${trFrom} to ${trTo} (output only translation):\n${trIn}`, apiKey });
-                        setTrOut(res);
-                      } catch (e) { setTrOut(e.message); }
-                      setTrLoading(false);
-                    }}
-                    className="px-5 py-2.5 rounded-xl bg-sky-600 text-white font-bold text-sm"
-                  >
-                    Translate
-                  </button>
-                  {trOut && (
-                    <button
-                      onClick={() => {
-                        const u = new SpeechSynthesisUtterance(trOut);
-                        u.lang = trTo === 'Arabic' ? 'ar-SA' : trTo === 'French' ? 'fr-FR' : trTo === 'Spanish' ? 'es-ES' : 'en-US';
-                        window.speechSynthesis.speak(u);
-                      }}
-                      className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-bold"
-                    >
-                      🔊 Listen
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 8. VOICE ASSISTANT */}
-            {activeTool === 'voice' && (
-              <div className={`p-8 rounded-2xl border text-center space-y-6 ${cardCls}`}>
-                <h2 className="text-xl font-bold">AI Voice Assistant</h2>
-                <button
-                  onClick={startVoice}
-                  className={`w-28 h-28 rounded-full mx-auto flex items-center justify-center text-white font-bold shadow-2xl transition ${voiceListening ? 'bg-rose-600 animate-pulse' : 'bg-gradient-to-br from-cyan-500 to-indigo-600'}`}
-                >
-                  <Icon name="mic" className="w-10 h-10" />
-                </button>
-                <div className="text-sm text-cyan-400">{voiceStatus}</div>
-                <div className="max-w-xl mx-auto space-y-2 text-left">
-                  {voiceLog.map((v, i) => (
-                    <div key={i} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
-                      <strong className="text-cyan-400 uppercase">{v.role}: </strong>{v.text}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* 9. WRITING ASSISTANT */}
-            {activeTool === 'writer' && (
-              <div className="space-y-4">
-                <div className={`p-5 rounded-2xl border space-y-3 ${cardCls}`}>
-                  <select value={wrFormat} onChange={(e) => setWrFormat(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-teal-400 font-bold">
-                    {['Article', 'Essay', 'Creative Story', 'Professional Email', 'Summary'].map((f) => <option key={f}>{f}</option>)}
-                  </select>
-                  <textarea rows={4} value={wrIn} onChange={(e) => setWrIn(e.target.value)} placeholder="Enter topic, outline, or text to summarize..." className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none" />
-                  <button
-                    onClick={async () => {
-                      if (!wrIn.trim()) return;
-                      setWrLoading(true);
-                      try {
-                        const res = await callGeminiText({ prompt: `Write a polished ${wrFormat} about:\n${wrIn}`, apiKey });
-                        setWrOut(res);
-                      } catch (e) { setWrOut(e.message); }
-                      setWrLoading(false);
-                    }}
-                    className="px-5 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-sm"
-                  >
-                    {wrLoading ? 'Writing...' : `Generate ${wrFormat}`}
-                  </button>
-                </div>
-                {wrOut && <div className={`p-5 rounded-2xl border ${cardCls}`}><MarkdownView content={wrOut} darkMode={darkMode} /></div>}
-              </div>
-            )}
-
-            {/* 10. CHAT HISTORY */}
-            {activeTool === 'history' && (
-              <div className={`p-6 rounded-2xl border space-y-4 ${cardCls}`}>
-                <div className="flex items-center justify-between">
-                  <h2 className="font-bold text-lg">Saved Conversations ({chats.length})</h2>
-                  <button onClick={() => { setActiveChatId(null); setActiveTool('chat'); }} className="px-4 py-2 rounded-xl bg-cyan-600 text-white text-xs font-bold">+ New Chat</button>
-                </div>
-                {chats.length === 0 ? (
-                  <p className="text-xs text-slate-400">No saved conversations yet.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {chats.map((c) => (
-                      <div key={c.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
-                        <span onClick={() => { setActiveChatId(c.id); setActiveTool('chat'); }} className="text-sm font-semibold cursor-pointer hover:text-cyan-400">{c.title}</span>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => {
-                              const next = prompt('Rename chat:', c.title);
-                              if (next) setChats((prev) => prev.map((x) => (x.id === c.id ? { ...x, title: next } : x)));
-                            }}
-                            className="text-xs text-cyan-400"
-                          >
-                            Rename
-                          </button>
-                          <button
-                            onClick={() => setChats((prev) => prev.filter((x) => x.id !== c.id))}
-                            className="text-xs text-rose-400"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </main>
+            </div>
+          </div>
 
           {/* SETTINGS MODAL (API KEY) */}
           {showSettings && (
-            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs">
               <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${cardCls}`}>
                 <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-lg">Configure Google Gemini API Key</h3>
-                  <button onClick={() => setShowSettings(false)} className="text-slate-400">✕</button>
+                  <h3 className="font-bold text-lg">إعدادات مفتاح Gemini API</h3>
+                  <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">✕</button>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  1. Go to <strong>aistudio.google.com</strong> and click <em>Get API Key</em>.<br />
-                  2. Paste your key below. It is saved locally in your browser so all AI tools work offline/standalone.
+                  1. ادخل إلى <strong>aistudio.google.com</strong> واحصل على مفتاح API مجاني.<br />
+                  2. ألصق المفتاح في الأسفل ليشتغل NexusAI بكامل قدراته.
                 </p>
                 <input
                   type="password"
@@ -848,8 +824,11 @@
                   placeholder="AIzaSy..."
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white outline-none focus:border-cyan-500"
                 />
-                <button onClick={() => setShowSettings(false)} className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-bold text-sm">
-                  Save & Activate AI
+                <button
+                  onClick={() => setShowSettings(false)}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-bold text-sm"
+                >
+                  حفظ وتفعيل NexusAI
                 </button>
               </div>
             </div>
@@ -857,14 +836,24 @@
 
           {/* ACCOUNT MODAL */}
           {showAuth && (
-            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs">
               <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${cardCls}`}>
                 <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-lg">User Profile & Account</h3>
-                  <button onClick={() => setShowAuth(false)} className="text-slate-400">✕</button>
+                  <h3 className="font-bold text-lg">الملف الشخصي</h3>
+                  <button onClick={() => setShowAuth(false)} className="text-slate-400 hover:text-white">✕</button>
                 </div>
-                <input value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Full Name" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white" />
-                <input value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="Email Address" className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white" />
+                <input
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  placeholder="الاسم الكامل"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none"
+                />
+                <input
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="البريد الإلكتروني"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white outline-none"
+                />
                 <button
                   onClick={() => {
                     const updated = { name: authName || 'Nexus User', email: authEmail || 'user@nexusai.app', loggedIn: true };
@@ -874,8 +863,66 @@
                   }}
                   className="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-bold text-sm"
                 >
-                  Save Profile
+                  حفظ الحساب
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* FULLSCREEN WEBSITE PREVIEW & LIVE CODE EDITOR MODAL */}
+          {previewModalData && (
+            <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3 sm:p-6 backdrop-blur-xs">
+              <div className="w-full max-w-6xl h-[90vh] rounded-2xl border border-slate-700 bg-slate-950 flex flex-col overflow-hidden shadow-2xl">
+                <div className="px-4 py-3 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setPreviewModalData({ ...previewModalData, tab: 'preview' })}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                        previewModalData.tab === 'preview' ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      🌐 معاينة الموقع
+                    </button>
+                    <button
+                      onClick={() => setPreviewModalData({ ...previewModalData, tab: 'code' })}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                        previewModalData.tab === 'code' ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      💻 الكود المصدري (HTML/CSS/JS)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(new Blob([previewModalData.html], { type: 'text/html' }));
+                        a.download = 'nexusai-website.html';
+                        a.click();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                    >
+                      ⬇️ تحميل HTML
+                    </button>
+                    <button
+                      onClick={() => setPreviewModalData(null)}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+                    >
+                      إغلاق ✕
+                    </button>
+                  </div>
+                </div>
+
+                {previewModalData.tab === 'preview' ? (
+                  <iframe title="Fullscreen Website Preview" srcDoc={previewModalData.html} className="w-full flex-1 bg-white" />
+                ) : (
+                  <textarea
+                    value={previewModalData.html}
+                    onChange={(e) => setPreviewModalData({ ...previewModalData, html: e.target.value })}
+                    className="w-full flex-1 p-4 bg-[#060913] text-emerald-300 font-mono text-xs outline-none resize-none"
+                  />
+                )}
               </div>
             </div>
           )}
