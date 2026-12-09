@@ -25,6 +25,8 @@
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- PDF.js for Smart PDF Book & Document Reading -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap');
     body { font-family: 'Cairo', 'Inter', sans-serif; }
@@ -44,26 +46,28 @@
     const { useState, useEffect, useRef, useMemo } = React;
 
     // ========================================================================
-    // LUCIDE ICON WRAPPER
+    // LUCIDE ICON WRAPPER COMPONENT
     // ========================================================================
-    const Icon = ({ name, className = "w-4 h-4" }) => {
+    const Icon = ({ name, className = 'w-4 h-4' }) => {
       const spanRef = useRef(null);
       useEffect(() => {
-        if (spanRef.current && window.lucide) {
-          spanRef.current.innerHTML = '';
-          const iconEl = document.createElement('i');
-          iconEl.setAttribute('data-lucide', name);
-          iconEl.className = className;
-          spanRef.current.appendChild(iconEl);
-          window.lucide.createIcons({ root: spanRef.current });
-        }
+        if (!spanRef.current || !window.lucide) return;
+        spanRef.current.innerHTML = `<i data-lucide="${name}" class="${className}"></i>`;
+        window.lucide.createIcons({ root: spanRef.current });
       }, [name, className]);
       return <span ref={spanRef} className="inline-flex items-center justify-center shrink-0" />;
     };
 
     // ========================================================================
-    // GEMINI 3.5 FLASH LITE & IMAGEN 3.1 MULTIMODAL ENGINE (WITH VISION + STREAMING)
+    // GEMINI 3.5 FLASH LITE & IMAGEN 3.1 MULTIMODAL ENGINE (UNLIMITED MULTI-KEY POOL + AUTO-FALLBACK)
     // ========================================================================
+    const getApiKeysPool = (rawKeysString) => {
+      return (rawKeysString || '')
+        .split(/[\n,]+/)
+        .map((k) => k.trim())
+        .filter(Boolean);
+    };
+
     const callGeminiMultimodal = async ({
       prompt,
       history = [],
@@ -72,8 +76,9 @@
       apiKey = '',
       onStreamChunk = null
     }) => {
-      if (!apiKey.trim()) {
-        throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API في الإعدادات (أسفل القائمة الجانبية) لتشغيل الوكيل الذكي.');
+      const keysPool = getApiKeysPool(apiKey);
+      if (keysPool.length === 0) {
+        throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API واحد على الأقل (أو عدة مفاتيح مجانية) في الإعدادات لتشغيل الوكيل بلا حدود.');
       }
 
       const formattedHistory = history.map((m) => ({
@@ -92,7 +97,7 @@
           });
         } else if (attachment.textContent) {
           currentParts.push({
-            text: `[محتوى الملف المرفق: ${attachment.name}]\n${attachment.textContent}\n[نهاية الملف]\n\n`
+            text: `[محتوى المستند/الكتاب المرفق: ${attachment.name}]\n${attachment.textContent}\n[نهاية المستند]\n\n`
           });
         }
       }
@@ -103,89 +108,121 @@
         ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {})
       };
 
-      // Use Real-Time Streaming when onStreamChunk callback is provided
-      if (onStreamChunk) {
-        const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse&key=${apiKey.trim()}`;
-        const res = await fetch(streamUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData?.error?.message || `API Error (${res.status})`);
-        }
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let fullText = '';
-        let buffer = '';
+      const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
+      let lastError = null;
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              const jsonStr = line.slice(6).trim();
-              if (!jsonStr || jsonStr === '[DONE]') continue;
-              try {
-                const parsed = JSON.parse(jsonStr);
-                const chunk = parsed?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (chunk) {
-                  fullText += chunk;
-                  onStreamChunk(fullText);
+      // Rotate across all provided keys and fallback models automatically on rate limit (429)
+      for (const activeKey of keysPool) {
+        for (const modelName of modelsToTry) {
+          try {
+            if (onStreamChunk) {
+              const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${activeKey}`;
+              const res = await fetch(streamUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              });
+              if (res.status === 429 || res.status >= 500) {
+                lastError = new Error(`Rate limit (${res.status}) - switching key/model...`);
+                continue;
+              }
+              if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData?.error?.message || `API Error (${res.status})`);
+              }
+              const reader = res.body.getReader();
+              const decoder = new TextDecoder('utf-8');
+              let fullText = '';
+              let buffer = '';
+
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() || '';
+                for (const line of lines) {
+                  if (line.startsWith('data: ')) {
+                    const jsonStr = line.slice(6).trim();
+                    if (!jsonStr || jsonStr === '[DONE]') continue;
+                    try {
+                      const parsed = JSON.parse(jsonStr);
+                      const chunk = parsed?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                      if (chunk) {
+                        fullText += chunk;
+                        onStreamChunk(fullText);
+                      }
+                    } catch {}
+                  }
                 }
-              } catch {}
+              }
+              return fullText;
+            }
+
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${activeKey}`;
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            if (res.status === 429 || res.status >= 500) {
+              lastError = new Error(`Rate limit (${res.status})`);
+              continue;
+            }
+            const data = await res.json();
+            if (!res.ok) throw new Error(data?.error?.message || `API Error (${res.status})`);
+            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!text) throw new Error('لم يتم إرجاع أي رد من النموذج.');
+            return text;
+          } catch (err) {
+            lastError = err;
+            if (!String(err.message).includes('429') && !String(err.message).includes('quota')) {
+              break;
             }
           }
         }
-        return fullText;
       }
-
-      // Standard Non-Streaming Call
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey.trim()}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || `API Error (${res.status})`);
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error('لم يتم إرجاع أي رد من النموذج.');
-      return text;
+      throw lastError || new Error('تعذر الاتصال بالنموذج.');
     };
 
     const callGeminiImage = async ({ prompt, aspectRatio = '1:1', apiKey = '' }) => {
-      if (!apiKey.trim()) {
+      const keysPool = getApiKeysPool(apiKey);
+      if (keysPool.length === 0) {
         throw new Error('⚠️ يرجى إدخال مفتاح Google Gemini API في الإعدادات أولاً.');
       }
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey.trim()}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseModalities: ['IMAGE'],
-            imageConfig: { aspectRatio }
+      let lastError = null;
+      for (const activeKey of keysPool) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${activeKey}`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: {
+                responseModalities: ['IMAGE'],
+                imageConfig: { aspectRatio }
+              }
+            })
+          });
+          if (res.status === 429) continue;
+          const data = await res.json();
+          if (!res.ok) throw new Error(data?.error?.message || `Image API Error (${res.status})`);
+          const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+          if (!part?.inlineData?.data) {
+            throw new Error('تعذر توليد الصورة. جرب وصفاً آخر.');
           }
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || `Image API Error (${res.status})`);
-      const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
-      if (!part?.inlineData?.data) {
-        throw new Error('تعذر توليد الصورة. تأكد من صلاحية مفتاح API أو جرب وصفاً آخر.');
+          const mimeType = part.inlineData.mimeType || 'image/png';
+          return `data:${mimeType};base64,${part.inlineData.data}`;
+        } catch (err) {
+          lastError = err;
+        }
       }
-      const mimeType = part.inlineData.mimeType || 'image/png';
-      return `data:${mimeType};base64,${part.inlineData.data}`;
+      throw lastError || new Error('تعذر توليد الصورة.');
     };
 
     // ========================================================================
-    // AUTONOMOUS AGENT BRAIN: INTENT ROUTING + MEMORY EXTRACTION
+    // AUTONOMOUS AGENT BRAIN: INTENT ROUTING + ALL 5 SUPER TOOLS + MEMORY
     // ========================================================================
     const planAutonomousAgent = async ({
       userPrompt,
@@ -199,21 +236,25 @@
       const plannerPrompt = `You are the autonomous orchestrator brain of NexusAI Ultra Agent.
 Analyze the user's request (in Moroccan Darija, Arabic, French, or English) and return ONLY valid JSON:
 {
-  "tool": "image" | "website" | "chart" | "cyber_mentor" | "code" | "homework" | "translator" | "writer" | "chat",
+  "tool": "image" | "website" | "project_architect" | "slides" | "exam_sim" | "deep_research" | "chart" | "cyber_mentor" | "code" | "homework" | "translator" | "writer" | "chat",
   "refinedPrompt": "Clear, detailed English prompt or instruction for execution",
-  "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever (e.g., 'User is learning Linux and Cybersecurity'), write a concise 1-sentence fact here; otherwise empty string ''"
+  "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever, write a concise 1-sentence fact here; otherwise empty string ''"
 }
 
 Routing Rules:
-- "image": User asks to draw, generate, or create an image/art/logo (e.g. "رسم ليا", "صاوب تصويرة", "generate image"). (Note: if user uploaded an image and wants to analyze/read/solve it, use "chat" or "homework", NOT "image").
-- "website": User wants to build, design, or modify/upgrade a website, landing page, or web app (e.g. "صاوب موقع", "بناء موقع", "طور الموقع", "بدل اللون"). hasExistingWebsite=${hasExistingWebsite}.
-- "chart": User asks for a chart, graph, statistics visualization, or comparison diagram (e.g. "رسم مبيان", "مخطط بياني", "chart", "graph").
-- "cyber_mentor": User asks about cybersecurity, vulnerability code review, ethical hacking concepts, defense/blue-team security, digital forensics, Linux commands/administration, OR asks to be taught step-by-step like a personal teacher/professor ("علمني لينكس", "فحص ثغرات", "أستاذ", "شرح ليا خطوة بخطوة", "cybersecurity", "linux"). cyberUnlocked=${cyberUnlocked}.
+- "image": User asks to draw, generate, or create an image/art/logo (e.g. "رسم ليا", "صاوب تصويرة", "generate image").
+- "project_architect": User asks for a full multi-file project, full-stack architecture, folder structure with frontend + backend + database files (e.g. "مشروع كامل", "multi-file", "frontend و backend", "هيكل مشروع").
+- "website": User wants to build, design, or modify/upgrade a single-page website or landing page (e.g. "صاوب موقع", "بناء موقع", "طور الموقع"). hasExistingWebsite=${hasExistingWebsite}.
+- "slides": User asks for a presentation, slide deck, or PowerPoint slides (e.g. "عرض تقديمي", "slides", "شرائح عرض", "بوربوينت").
+- "exam_sim": User asks for an interview simulation, quiz, or interactive exam (e.g. "امتحان", "مقابلة عمل", "entretien", "اختبرني", "quiz").
+- "deep_research": User asks for deep research, comprehensive report, or comparative analysis with sources (e.g. "بحث عميق", "تقرير شامل", "deep research", "دراسة مفصلة").
+- "chart": User asks for a chart, graph, or statistics visualization (e.g. "رسم مبيان", "مخطط بياني", "chart").
+- "cyber_mentor": User asks about cybersecurity, vulnerability code review, defensive security, Linux commands, OR step-by-step personal tutoring. cyberUnlocked=${cyberUnlocked}.
 - "code": User asks for programming code, debugging, or scripts.
-- "homework": User asks to solve math, physics, chemistry, or school exercises (including uploaded homework photos).
+- "homework": User asks to solve math, physics, chemistry, or school exercises.
 - "translator": User asks to translate text between languages.
-- "writer": User asks for an essay, article, email, CV, or story.
-- "chat": General conversation, vision analysis of uploaded files/images, brainstorming, or Q&A.
+- "writer": User asks for an essay, article, email, or story.
+- "chat": General conversation, reading/summarizing uploaded PDF books/documents, vision analysis, or Q&A.
 hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)}.`;
 
       const raw = await callGeminiMultimodal({
@@ -229,6 +270,150 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
       } catch {
         return { tool: 'chat', refinedPrompt: userPrompt, newMemoryFact: '' };
       }
+    };
+
+    // ========================================================================
+    // INTERACTIVE PRESENTATION SLIDE DECK VIEWER
+    // ========================================================================
+    const SlideDeckCard = ({ deck }) => {
+      const [currentIdx, setCurrentIdx] = useState(0);
+      if (!deck || !Array.isArray(deck.slides) || deck.slides.length === 0) return null;
+      const slide = deck.slides[currentIdx] || deck.slides[0];
+      const gradients = [
+        'from-slate-900 via-cyan-950 to-slate-900',
+        'from-slate-900 via-indigo-950 to-slate-900',
+        'from-slate-900 via-emerald-950 to-slate-900',
+        'from-slate-900 via-purple-950 to-slate-900'
+      ];
+
+      return (
+        <div className="rounded-2xl overflow-hidden border border-indigo-500/40 bg-slate-950 shadow-2xl space-y-0" dir="rtl">
+          <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
+            <span className="font-bold text-indigo-400 flex items-center gap-1.5">
+              <span>📽️ عرض تقديمي تفاعلي: {deck.deckTitle || 'NexusAI Presentation'}</span>
+            </span>
+            <span className="font-mono text-slate-400">
+              شريحة {currentIdx + 1} / {deck.slides.length}
+            </span>
+          </div>
+
+          <div className={`p-6 sm:p-8 min-h-[250px] flex flex-col justify-between bg-gradient-to-br ${gradients[currentIdx % gradients.length]}`}>
+            <div className="space-y-4">
+              <div className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-cyan-300">
+                {slide.tag || `المحور ${currentIdx + 1}`}
+              </div>
+              <h3 className="text-xl sm:text-2xl font-black text-white leading-snug">{slide.title}</h3>
+              <ul className="space-y-2.5 text-xs sm:text-sm text-slate-200">
+                {(slide.bullets || []).map((b, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="text-cyan-400 font-bold">◆</span>
+                    <span>{b}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            {slide.speakerNote && (
+              <div className="mt-5 pt-3 border-t border-white/10 text-[11px] text-slate-400">
+                💡 ملاحظة الإلقاء: {slide.speakerNote}
+              </div>
+            )}
+          </div>
+
+          <div className="px-4 py-2.5 bg-slate-900 border-t border-slate-800 flex items-center justify-between">
+            <button
+              onClick={() => setCurrentIdx((p) => Math.max(0, p - 1))}
+              disabled={currentIdx === 0}
+              className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-bold text-white"
+            >
+              → الشريحة السابقة
+            </button>
+            <div className="flex gap-1.5">
+              {deck.slides.map((_, i) => (
+                <button
+                  key={i}
+                  onClick={() => setCurrentIdx(i)}
+                  className={`w-2.5 h-2.5 rounded-full transition ${i === currentIdx ? 'bg-cyan-400 scale-125' : 'bg-slate-700'}`}
+                />
+              ))}
+            </div>
+            <button
+              onClick={() => setCurrentIdx((p) => Math.min(deck.slides.length - 1, p + 1))}
+              disabled={currentIdx === deck.slides.length - 1}
+              className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-bold text-white"
+            >
+              الشريحة التالية ←
+            </button>
+          </div>
+        </div>
+      );
+    };
+
+    // ========================================================================
+    // MULTI-FILE PROJECT ARCHITECT EXPLORER CARD
+    // ========================================================================
+    const MultiFileProjectCard = ({ project }) => {
+      const [selectedIdx, setSelectedIdx] = useState(0);
+      const [copied, setCopied] = useState(false);
+      if (!project || !Array.isArray(project.files) || project.files.length === 0) return null;
+      const activeFile = project.files[selectedIdx] || project.files[0];
+
+      const downloadAllBundle = () => {
+        const bundleText = project.files
+          .map((f) => `// ==========================================\n// FILE: ${f.path}\n// ==========================================\n${f.code}`)
+          .join('\n\n');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([bundleText], { type: 'text/plain' }));
+        a.download = `${(project.projectName || 'nexusai-project').replace(/\s+/g, '-')}-bundle.txt`;
+        a.click();
+      };
+
+      return (
+        <div className="rounded-2xl overflow-hidden border border-cyan-500/40 bg-[#070b14] shadow-2xl" dir="ltr">
+          <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-cyan-400">
+              🗂️ {project.projectName || 'Full-Stack Project'} ({project.files.length} Files)
+            </span>
+            <button
+              onClick={downloadAllBundle}
+              className="px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold"
+            >
+              ⬇️ تحميل المشروع كامل
+            </button>
+          </div>
+
+          <div className="flex overflow-x-auto bg-slate-950 border-b border-slate-800 px-2 py-1.5 gap-1.5">
+            {project.files.map((f, idx) => (
+              <button
+                key={idx}
+                onClick={() => setSelectedIdx(idx)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-mono whitespace-nowrap transition ${
+                  idx === selectedIdx
+                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                }`}
+              >
+                {f.path}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative">
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(activeFile.code);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+              }}
+              className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+            >
+              {copied ? '✓ تم النسخ' : 'نسخ الملف'}
+            </button>
+            <pre className="p-4 overflow-x-auto max-h-96 text-xs font-mono text-emerald-300 leading-relaxed">
+              <code>{activeFile.code}</code>
+            </pre>
+          </div>
+        </div>
+      );
     };
 
     // ========================================================================
@@ -418,8 +603,8 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
         return null;
       }, [activeChat]);
 
-      // Handle File / Image Upload
-      const handleFileUpload = (e) => {
+      // Handle File / Image / PDF Book Upload
+      const handleFileUpload = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
 
@@ -436,13 +621,40 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
             });
           };
           reader.readAsDataURL(file);
+        } else if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+          try {
+            setAgentStatus('📚 جاري استخراج النص من ملف PDF...');
+            const arrayBuffer = await file.arrayBuffer();
+            if (window.pdfjsLib) {
+              window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+              const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+              let extracted = '';
+              const maxPages = Math.min(pdf.numPages, 40);
+              for (let p = 1; p <= maxPages; p++) {
+                const page = await pdf.getPage(p);
+                const textContent = await page.getTextContent();
+                extracted += `\n--- صفحة ${p} ---\n` + textContent.items.map((it) => it.str).join(' ');
+              }
+              setAttachment({
+                name: `${file.name} (${pdf.numPages} صفحة)`,
+                mimeType: 'application/pdf',
+                textContent: extracted.slice(0, 60000)
+              });
+            } else {
+              throw new Error('مكتبة PDF غير محملة.');
+            }
+          } catch (err) {
+            setChatError('تعذر قراءة ملف PDF: ' + err.message);
+          } finally {
+            setAgentStatus('');
+          }
         } else {
           const reader = new FileReader();
           reader.onload = () => {
             setAttachment({
               name: file.name,
               mimeType: file.type || 'text/plain',
-              textContent: String(reader.result).slice(0, 25000)
+              textContent: String(reader.result).slice(0, 60000)
             });
           };
           reader.readAsText(file);
@@ -637,12 +849,68 @@ Rules:
               botMsg.content = rawChart;
             }
             setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
+          } else if (selectedTool === 'slides') {
+            setAgentStatus('📽️ جاري تصميم العرض التقديمي الاحترافي...');
+            const slidesSystem = `You are a presentation architect. Create a structured, engaging slide deck in the user's language and return ONLY valid JSON with no markdown:
+{
+  "summary": "Brief intro message in user's language",
+  "deck": {
+    "deckTitle": "Presentation Title",
+    "slides": [
+      { "tag": "مقدمة", "title": "Slide 1 Title", "bullets": ["Point 1", "Point 2", "Point 3"], "speakerNote": "Tip for presenter" }
+    ]
+  }
+}`;
+            const rawSlides = await callGeminiMultimodal({
+              prompt: promptText,
+              attachment: currentAttachment,
+              systemInstruction: slidesSystem,
+              apiKey
+            });
+            try {
+              const parsed = JSON.parse(rawSlides.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim());
+              botMsg.content = parsed.summary || 'تفضل، ها هو العرض التقديمي الجاهز:';
+              botMsg.slideDeck = parsed.deck;
+            } catch {
+              botMsg.content = rawSlides;
+            }
+            setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
+          } else if (selectedTool === 'project_architect') {
+            setAgentStatus('🗂️ جاري هندسة المشروع المتكامل بجميع ملفاته...');
+            const projSystem = `You are a Principal Full-Stack Software Architect. Generate a complete multi-file project (Frontend + Backend + Config/DB) and return ONLY valid JSON with no markdown:
+{
+  "summary": "Clear explanation of the project architecture and setup steps in the user's language",
+  "project": {
+    "projectName": "Project Name",
+    "files": [
+      { "path": "index.html", "code": "..." },
+      { "path": "app.js", "code": "..." },
+      { "path": "server.py", "code": "..." }
+    ]
+  }
+}`;
+            const rawProj = await callGeminiMultimodal({
+              prompt: promptText,
+              attachment: currentAttachment,
+              systemInstruction: projSystem,
+              apiKey
+            });
+            try {
+              const parsed = JSON.parse(rawProj.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim());
+              botMsg.content = parsed.summary || 'تم بناء هيكل المشروع الكامل بجميع ملفاته:';
+              botMsg.projectData = parsed.project;
+            } catch {
+              botMsg.content = rawProj;
+            }
+            setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
           } else {
-            // Real-Time Streaming for Chat, Vision, Code, Homework, Translator & Writer
+            // Real-Time Streaming for Chat, PDF Reader, Exam Simulator, Deep Research, Vision, Code, Homework, Translator & Writer
             setAgentStatus('⚡ NexusAI يكتب الرد مباشرة...');
             setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
 
             const roleInstructions = {
+              exam_sim: `You are NexusAI Interactive Exam & Job Interview Simulator. Conduct a realistic, progressive technical interview or academic exam in the user's language (Moroccan Darija, Arabic, French, or English). Ask ONE clear question at a time, wait for the user's answer, grade/evaluate their previous answer with constructive feedback, and keep score!`,
+              deep_research: `You are NexusAI Deep Research Analyst. Produce a comprehensive, deeply structured investigative report in the user's language with: 1) Executive Summary, 2) Key Findings & Comparative Analysis, 3) Technical/Practical Details, 4) Actionable Recommendations & References.`,
               cyber_mentor: cyberUnlocked
                 ? `You are NexusAI CyberSec & Personal Academy Professor (ADMIN UNLOCKED MODE).
 You act as an elite, patient personal professor and defensive cybersecurity specialist speaking fluently in the user's language (Moroccan Darija, Arabic, French, or English):
@@ -655,8 +923,8 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
               translator: 'You are a native-level multilingual translator (Arabic, Darija, English, French, Spanish). Translate accurately and naturally.',
               writer: 'You are an award-winning writer and editor. Craft polished, structured content matching the requested format.',
               chat: cyberUnlocked
-                ? 'You are NexusAI Ultra Agent (CyberSec & Personal Professor Mode Active). You speak Moroccan Darija, Arabic, French, and English fluently, teach like an encouraging personal professor, assist with defensive cybersecurity & Linux, analyze images/files, and solve complex tasks step-by-step.'
-                : 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, analyze images/files accurately, teach like a supportive professor, and give smart, structured, deeply helpful answers.'
+                ? 'You are NexusAI Ultra Agent (CyberSec & Personal Professor Mode Active). You speak Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, teach like an encouraging personal professor, assist with defensive cybersecurity & Linux, analyze images/files, and solve complex tasks step-by-step.'
+                : 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, analyze images/files, teach like a supportive professor, and give smart, structured, deeply helpful answers.'
             };
 
             const finalText = await callGeminiMultimodal({
@@ -956,10 +1224,10 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-right">
                       {[
-                        { icon: '🛡️', text: 'افحص هذا الكود البرمجي لاكتشاف الثغرات الأمنية واشرح كيفية حمايته' },
-                        { icon: '🐧', text: 'علّمني أساسيات نظام Linux وأهم أوامر الطرفية خطوة بخطوة كأستاذ خاص' },
-                        { icon: '🌐', text: 'صمّم وابنِ موقع ويب احترافي متكامل لشركة تقنية حديثة مع معاينة حية' },
-                        { icon: '🎨', text: 'ولّد صورة فنية لرائد فضاء عربي فوق سطح المريخ بجودة سينمائية فائقة' }
+                        { icon: '📚', text: 'ارفع ملف PDF أو كتاب طويل وسأقوم بتلخيصه واستخراج أهم الأفكار منه' },
+                        { icon: '🗂️', text: 'ابنِ مشروع ويب متكامل مقسم إلى ملفات (HTML + CSS + JS + API Backend)' },
+                        { icon: '🎯', text: 'ابدأ معي مقابلة عمل أو امتحان تفاعلي في البرمجة والأمن السيبراني مع التنقيط' },
+                        { icon: '📽️', text: 'صمّم عرضاً تقديمياً احترافياً (Slides) جاهزاً للعرض حول الذكاء الاصطناعي' }
                       ].map((item, idx) => (
                         <button
                           key={idx}
@@ -1031,6 +1299,12 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
                       ) : (
                         <MarkdownView content={m.content} onRunSandbox={handleRunSandbox} />
                       )}
+
+                      {/* Interactive Presentation Slides */}
+                      {m.slideDeck && <SlideDeckCard deck={m.slideDeck} />}
+
+                      {/* Multi-File Project Architect */}
+                      {m.projectData && <MultiFileProjectCard project={m.projectData} />}
 
                       {/* Interactive Chart */}
                       {m.chartData && <InteractiveChartCard chartData={m.chartData} />}
@@ -1134,14 +1408,14 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*,.txt,.js,.py,.html,.css,.json,.csv,.md"
+                    accept="image/*,.pdf,.txt,.js,.py,.html,.css,.json,.csv,.md"
                     onChange={handleFileUpload}
                     className="hidden"
                   />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="إرفاق صورة أو ملف"
+                    title="إرفاق صورة أو ملف PDF أو كود"
                     className="p-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-cyan-400 transition shrink-0"
                   >
                     <Icon name="paperclip" className="w-4 h-4" />
@@ -1312,26 +1586,29 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
             <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs">
               <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${cardCls}`}>
                 <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-lg">إعدادات مفتاح Gemini API</h3>
+                  <h3 className="font-bold text-lg">إعدادات التشغيل المجاني بلا حدود (Max Free)</h3>
                   <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">✕</button>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  1. ادخل إلى <strong>aistudio.google.com</strong> واحصل على مفتاح API مجاني.<br />
-                  2. ألصق المفتاح في الأسفل لتشغيل جميع قدرات NexusAI.
+                  1. ادخل إلى <strong>aistudio.google.com</strong> وأنشئ مفتاح API مجاني.<br />
+                  2. <strong>للتشغيل بلا توقف أو حدود (Unlimited):</strong> يمكنك وضع أكثر من مفتاح مجاني مفصولين بفاصلة (<code>,</code>)، وسيقوم NexusAI بالتبديل التلقائي بينها وبين النماذج البديلة فوراً عند الوصول لأي حد!
                 </p>
-                <input
-                  type="password"
+                <textarea
+                  rows={3}
                   dir="ltr"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="AIzaSy..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white outline-none focus:border-cyan-500"
+                  placeholder="AIzaSyKey1, AIzaSyKey2, AIzaSyKey3..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white outline-none focus:border-cyan-500 resize-none"
                 />
+                <div className="text-[11px] text-emerald-400 font-semibold">
+                  ✓ عدد المفاتيح النشطة حالياً: {getApiKeysPool(apiKey).length} مفتاح
+                </div>
                 <button
                   onClick={() => setShowSettings(false)}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-bold text-sm"
                 >
-                  حفظ وتفعيل NexusAI
+                  حفظ وتفعيل NexusAI بلا حدود
                 </button>
               </div>
             </div>
