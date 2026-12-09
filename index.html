@@ -59,9 +59,9 @@
     // ========================================================================
     const callGeminiText = async ({ prompt, history = [], systemInstruction = '', apiKey = '', useSearch = false }) => {
       if (!apiKey.trim()) {
-        throw new Error('Please enter your free Google Gemini API Key in Settings (top-right gear icon) to activate AI generation.');
+        throw new Error('يرجى إدخال مفتاح Google Gemini API الخاص بك في الإعدادات (أعلى اليمين) لتفعيل الذكاء الاصطناعي.');
       }
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey.trim()}`;
       const contents = [
         ...history.map((m) => ({
           role: m.role === 'assistant' ? 'model' : 'user',
@@ -84,28 +84,34 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || `API Error (${res.status})`);
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error('No response returned by Gemini.');
+      if (!text) throw new Error('لم يتم إرجاع أي رد من Gemini.');
       return text;
     };
 
     const callGeminiImage = async ({ prompt, aspectRatio = '1:1', apiKey = '' }) => {
       if (!apiKey.trim()) {
-        throw new Error('Please enter your Google Gemini API Key in Settings first.');
+        throw new Error('يرجى إدخال مفتاح Google Gemini API في الإعدادات أولاً.');
       }
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey.trim()}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey.trim()}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instances: [{ prompt }],
-          parameters: { sampleCount: 1, aspectRatio }
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseModalities: ['IMAGE'],
+            imageConfig: { aspectRatio }
+          }
         })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || `Image API Error (${res.status})`);
-      const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
-      if (!b64) throw new Error('No image returned. Ensure Imagen 3 access is enabled on your API key.');
-      return `data:image/png;base64,${b64}`;
+      const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+      if (!part?.inlineData?.data) {
+        throw new Error('تعذر توليد الصورة. تأكد من صلاحية مفتاح API أو جرب وصفاً مختلفاً.');
+      }
+      const mimeType = part.inlineData.mimeType || 'image/png';
+      return `data:${mimeType};base64,${part.inlineData.data}`;
     };
 
     // ========================================================================
