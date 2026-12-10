@@ -49,9 +49,7 @@
   <script type="text/babel">
     const { useState, useEffect, useRef, useMemo } = React;
 
-    // ========================================================================
-    // FIREBASE INITIALIZATION (nexus-ai-9f2c6)
-    // ========================================================================
+    // Firebase Initialization
     const firebaseConfig = {
       apiKey: "AIzaSyBR_yfUgZ77KzJ_srKV4pq86L13hGhqOec",
       authDomain: "nexus-ai-9f2c6.firebaseapp.com",
@@ -61,192 +59,152 @@
       appId: "1:312645502726:web:c7eb177d5b8b6955fa4087",
       measurementId: "G-HTLVM92Q05"
     };
-
     if (!firebase.apps.length) {
       firebase.initializeApp(firebaseConfig);
     }
     const fbAuth = firebase.auth();
-    const fbDb = firebase.firestore();
 
-    // ========================================================================
-    // LUCIDE ICON WRAPPER COMPONENT
-    // ========================================================================
-    const Icon = ({ name, className = 'w-4 h-4' }) => {
+    // Safe Lucide Icon Wrapper
+    const Icon = ({ name, className = "w-4 h-4" }) => {
       const spanRef = useRef(null);
       useEffect(() => {
-        if (!spanRef.current || !window.lucide) return;
-        spanRef.current.innerHTML = `<i data-lucide="${name}" class="${className}"></i>`;
-        window.lucide.createIcons({ root: spanRef.current });
+        if (spanRef.current && window.lucide && window.lucide.icons[name]) {
+          spanRef.current.innerHTML = `<i data-lucide="${name}" class="${className}"></i>`;
+          window.lucide.createIcons({ root: spanRef.current });
+        }
       }, [name, className]);
       return <span ref={spanRef} className="inline-flex items-center justify-center shrink-0" />;
     };
 
-    // ========================================================================
-    // GEMINI 3.5 FLASH LITE & IMAGEN 3.1 MULTIMODAL ENGINE (UNLIMITED MULTI-KEY POOL + AUTO-FALLBACK)
-    // ========================================================================
-    const getApiKeysPool = (rawKeysString) => {
-      return (rawKeysString || '')
-        .split(/[\n,]+/)
+    const getApiKeysPool = (rawKeys = '') =>
+      String(rawKeys || '')
+        .split(/[\n,;]+/)
         .map((k) => k.trim())
         .filter(Boolean);
-    };
 
-    const callGeminiMultimodal = async ({
-      prompt,
-      history = [],
-      attachment = null, // { base64, mimeType, textContent, name }
-      systemInstruction = '',
-      apiKey = '',
-      onStreamChunk = null
-    }) => {
-      const keysPool = getApiKeysPool(apiKey);
-      if (keysPool.length === 0) {
-        throw new Error('⚠️ مفتاح Gemini غير مدخل. أدخل مفتاح Gemini في الإعدادات أو اختر محرك Nemotron 3 Ultra بمفتاح OpenRouter.');
+    const callGeminiMultimodal = async ({ prompt, history = [], attachment = null, systemInstruction = '', apiKey = '', onStreamChunk = null }) => {
+      const keys = getApiKeysPool(apiKey);
+      if (keys.length === 0) {
+        throw new Error('⚠️ يرجى إدخال مفتاح Gemini أو مفتاح OpenRouter لـ Nemotron 3 Ultra في الإعدادات.');
+      }
+      const models = ['gemini-3.5-flash-lite-preview', 'gemini-3-flash-preview'];
+      let lastErr = null;
+
+      const userParts = [{ text: prompt }];
+      if (attachment?.base64 && attachment?.mimeType) {
+        userParts.push({ inlineData: { mimeType: attachment.mimeType, data: attachment.base64 } });
+      } else if (attachment?.textContent) {
+        userParts.push({ text: `\n\n[محتوى الملف المرفق (${attachment.name})]:\n${attachment.textContent}` });
       }
 
-      const formattedHistory = history.map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }]
-      }));
+      const contents = [
+        ...history.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }]
+        })),
+        { role: 'user', parts: userParts }
+      ];
 
-      const currentParts = [];
-      if (attachment) {
-        if (attachment.base64 && attachment.mimeType?.startsWith('image/')) {
-          currentParts.push({
-            inlineData: {
-              mimeType: attachment.mimeType,
-              data: attachment.base64
-            }
-          });
-        } else if (attachment.textContent) {
-          currentParts.push({
-            text: `[محتوى المستند/الكتاب المرفق: ${attachment.name}]\n${attachment.textContent}\n[نهاية المستند]\n\n`
-          });
-        }
-      }
-      currentParts.push({ text: prompt });
-
-      const payload = {
-        contents: [...formattedHistory, { role: 'user', parts: currentParts }],
-        ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {})
-      };
-
-      const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
-      let lastError = null;
-
-      // Rotate across all provided keys and fallback models automatically on rate limit (429)
-      for (const activeKey of keysPool) {
-        for (const modelName of modelsToTry) {
+      for (const key of keys) {
+        for (const model of models) {
           try {
-            if (onStreamChunk) {
-              const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${activeKey}`;
-              const res = await fetch(streamUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-              });
-              if (res.status === 429 || res.status >= 500) {
-                lastError = new Error(`Rate limit (${res.status}) - switching key/model...`);
-                continue;
-              }
-              if (!res.ok) {
-                const errData = await res.json().catch(() => ({}));
-                throw new Error(errData?.error?.message || `API Error (${res.status})`);
-              }
-              const reader = res.body.getReader();
-              const decoder = new TextDecoder('utf-8');
-              let fullText = '';
-              let buffer = '';
-
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() || '';
-                for (const line of lines) {
-                  if (line.startsWith('data: ')) {
-                    const jsonStr = line.slice(6).trim();
-                    if (!jsonStr || jsonStr === '[DONE]') continue;
-                    try {
-                      const parsed = JSON.parse(jsonStr);
-                      const chunk = parsed?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                      if (chunk) {
-                        fullText += chunk;
-                        onStreamChunk(fullText);
-                      }
-                    } catch {}
-                  }
-                }
-              }
-              return fullText;
-            }
-
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${activeKey}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
             const res = await fetch(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
+              body: JSON.stringify({
+                contents,
+                ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {})
+              })
             });
-            if (res.status === 429 || res.status >= 500) {
-              lastError = new Error(`Rate limit (${res.status})`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              lastErr = new Error(data?.error?.message || `HTTP ${res.status}`);
               continue;
             }
-            const data = await res.json();
-            if (!res.ok) throw new Error(data?.error?.message || `API Error (${res.status})`);
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!text) throw new Error('لم يتم إرجاع أي رد من النموذج.');
-            return text;
-          } catch (err) {
-            lastError = err;
-            if (!String(err.message).includes('429') && !String(err.message).includes('quota')) {
-              break;
+            const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            if (reply) {
+              if (onStreamChunk) onStreamChunk(reply);
+              return reply;
             }
+          } catch (e) {
+            lastErr = e;
           }
         }
       }
-      throw lastError || new Error('تعذر الاتصال بالنموذج.');
+      throw lastErr || new Error('تعذر الاتصال بمحرك Gemini.');
     };
 
-    const callGeminiImage = async ({ prompt, aspectRatio = '1:1', apiKey = '' }) => {
-      const keysPool = getApiKeysPool(apiKey);
-      if (keysPool.length === 0) {
-        throw new Error('⚠️ توليد الصور يتطلب مفتاح Google Gemini API في الإعدادات.');
+    const callGeminiImageGen = async ({ prompt, apiKey = '' }) => {
+      const keys = getApiKeysPool(apiKey);
+      if (keys.length === 0) {
+        throw new Error('⚠️ توليد الصور يتطلب مفتاح Google Gemini في الإعدادات.');
       }
-      let lastError = null;
-      for (const activeKey of keysPool) {
+      let lastErr = null;
+      for (const key of keys) {
         try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${activeKey}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${key}`;
           const res = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: prompt }] }],
-              generationConfig: {
-                responseModalities: ['IMAGE'],
-                imageConfig: { aspectRatio }
-              }
+              generationConfig: { responseModalities: ['IMAGE'] }
             })
           });
-          if (res.status === 429) continue;
-          const data = await res.json();
-          if (!res.ok) throw new Error(data?.error?.message || `Image API Error (${res.status})`);
-          const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
-          if (!part?.inlineData?.data) {
-            throw new Error('تعذر توليد الصورة. جرب وصفاً آخر.');
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            lastErr = new Error(data?.error?.message || `Image HTTP ${res.status}`);
+            continue;
           }
-          const mimeType = part.inlineData.mimeType || 'image/png';
-          return `data:${mimeType};base64,${part.inlineData.data}`;
-        } catch (err) {
-          lastError = err;
+          const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+          if (part?.inlineData?.data) {
+            return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+          }
+        } catch (e) {
+          lastErr = e;
         }
       }
-      throw lastError || new Error('تعذر توليد الصورة.');
+      throw lastErr || new Error('تعذر توليد الصورة.');
     };
 
     // ========================================================================
-    // AUTONOMOUS AGENT BRAIN: INTENT ROUTING + ALL 5 SUPER TOOLS + MEMORY
+    // AUTONOMOUS AGENT BRAIN: 30 SPECIALIZED AGENTS + ROUTING + MEMORY
     // ========================================================================
+    const SPECIALIZED_AGENTS = [
+      { id: 'auto', name: 'الوكيل الذاتي الشامل (Auto)', icon: 'sparkles', desc: 'يختار الوكيل المناسب تلقائياً' },
+      { id: 'autonomous', name: '1. Autonomous Agent', icon: 'cpu', desc: 'كيخطط وينفذ المهام بوحدو بخطوات منظمة' },
+      { id: 'research', name: '2. Research Agent', icon: 'search', desc: 'كيبحث ويحلل المعلومات بتقارير معمقة' },
+      { id: 'code', name: '3. Coding Agent', icon: 'code-2', desc: 'كيكتب البرامج ويصلح الأخطاء' },
+      { id: 'website', name: '4. Web Developer Agent', icon: 'globe', desc: 'كيصاوب مواقع إلكترونية كاملة' },
+      { id: 'app_builder', name: '5. App Builder Agent', icon: 'smartphone', desc: 'كيطور تطبيقات الهاتف والحاسوب' },
+      { id: 'business', name: '6. Business Agent', icon: 'briefcase', desc: 'كيحلل المشاريع والأفكار التجارية' },
+      { id: 'marketing', name: '7. Marketing Agent', icon: 'megaphone', desc: 'كيخطط للحملات الإعلانية' },
+      { id: 'seo', name: '8. SEO Agent', icon: 'trending-up', desc: 'كيحسن ظهور المواقع فـ Google' },
+      { id: 'social_media', name: '9. Social Media Agent', icon: 'share-2', desc: 'كيدير محتوى للسوشيال ميديا' },
+      { id: 'content', name: '10. Content Creator Agent', icon: 'pen-tool', desc: 'كيكتب المقالات والسكريبتات' },
+      { id: 'image', name: '11. Image Generator Agent', icon: 'image', desc: 'كيولد الصور والتصاميم' },
+      { id: 'video', name: '12. Video Creator Agent', icon: 'video', desc: 'كيخطط للفيديوهات والسيناريوهات' },
+      { id: 'chart', name: '13. Data Analyst Agent', icon: 'bar-chart-2', desc: 'كيحلل البيانات ويصاوب المبيانات' },
+      { id: 'cyber_mentor', name: '14. Cybersecurity Agent', icon: 'shield-check', desc: 'كيفحص أمان البرامج بشكل قانوني' },
+      { id: 'database', name: '15. Database Agent', icon: 'database', desc: 'كيدبر ويصمم قواعد البيانات SQL/NoSQL' },
+      { id: 'automation', name: '16. Automation Agent', icon: 'zap', desc: 'كيأتمت المهام المتكررة' },
+      { id: 'email', name: '17. Email Agent', icon: 'mail', desc: 'كيكتب وينظم الإيميلات الاحترافية' },
+      { id: 'assistant', name: '18. Personal Assistant Agent', icon: 'calendar', desc: 'كينظم المهام والمواعيد والجدول' },
+      { id: 'finance', name: '19. Finance Agent', icon: 'wallet', desc: 'كيحلل الميزانيات والمصاريف' },
+      { id: 'trading', name: '20. Trading Research Agent', icon: 'line-chart', desc: 'كيحلل الأسواق والمعلومات المالية' },
+      { id: 'support', name: '21. Customer Support Agent', icon: 'headphones', desc: 'كيجاوب على أسئلة العملاء باحترافية' },
+      { id: 'translator', name: '22. Translator Agent', icon: 'languages', desc: 'كيترجم اللغات بدقة' },
+      { id: 'document', name: '23. Document Agent', icon: 'file-text', desc: 'كيصاوب ويحلل الوثائق و PDF' },
+      { id: 'homework', name: '24. Education Agent', icon: 'graduation-cap', desc: 'كيشرح الدروس ويساعد فالتعلم' },
+      { id: 'game_dev', name: '25. Game Developer Agent', icon: 'gamepad-2', desc: 'كيطور ألعاب قابلة للعب مباشرة' },
+      { id: 'ui_ux', name: '26. UI/UX Designer Agent', icon: 'layout', desc: 'كيصمم واجهات التطبيقات والمستخدم' },
+      { id: 'voice', name: '27. Voice Agent', icon: 'mic', desc: 'كيتفاعل بالصوت' },
+      { id: 'project_architect', name: '28. File Manager Agent', icon: 'folder-tree', desc: 'كينظم الملفات وهيكلة المشاريع' },
+      { id: 'project_manager', name: '29. Project Manager Agent', icon: 'kanban', desc: 'كيخطط المشاريع ويتبع تقدمها' },
+      { id: 'memory', name: '30. AI Memory Agent', icon: 'brain', desc: 'كيحفظ المعلومات للمستقبل' }
+    ];
+
     const planAutonomousAgent = async ({
       userPrompt,
       history = [],
@@ -254,33 +212,57 @@
       hasAttachment = false,
       currentMemory = [],
       cyberUnlocked = false,
-      apiKey = ''
+      forcedAgent = 'auto',
+      apiKey = '',
+      customCallText = null
     }) => {
-      const plannerPrompt = `You are the autonomous orchestrator brain of NexusAI Ultra Agent.
-Analyze the user's request (in Moroccan Darija, Arabic, French, or English) and return ONLY valid JSON:
+      if (forcedAgent && forcedAgent !== 'auto') {
+        return { tool: forcedAgent, refinedPrompt: userPrompt, newMemoryFact: '' };
+      }
+
+      const plannerPrompt = `You are the Master Autonomous Orchestrator of NexusAI, uniting 30 specialized AI Agents in one brain.
+Analyze the user's request (Moroccan Darija, Arabic, French, or English) and return ONLY valid JSON:
 {
-  "tool": "image" | "website" | "project_architect" | "slides" | "exam_sim" | "deep_research" | "chart" | "cyber_mentor" | "code" | "homework" | "translator" | "writer" | "chat",
-  "refinedPrompt": "Clear, detailed English prompt or instruction for execution",
+  "tool": "autonomous" | "research" | "code" | "website" | "app_builder" | "business" | "marketing" | "seo" | "social_media" | "content" | "image" | "video" | "chart" | "cyber_mentor" | "database" | "automation" | "email" | "assistant" | "finance" | "trading" | "support" | "translator" | "document" | "homework" | "game_dev" | "ui_ux" | "project_architect" | "project_manager" | "slides" | "exam_sim" | "chat",
+  "refinedPrompt": "Clear English instruction for execution",
   "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever, write a concise 1-sentence fact here; otherwise empty string ''"
 }
 
-Routing Rules:
-- "image": User asks to draw, generate, or create an image/art/logo (e.g. "رسم ليا", "صاوب تصويرة", "generate image").
-- "project_architect": User asks for a full multi-file project, full-stack architecture, folder structure with frontend + backend + database files (e.g. "مشروع كامل", "multi-file", "frontend و backend", "هيكل مشروع").
-- "website": User wants to build, design, or modify/upgrade a single-page website or landing page (e.g. "صاوب موقع", "بناء موقع", "طور الموقع"). hasExistingWebsite=${hasExistingWebsite}.
-- "slides": User asks for a presentation, slide deck, or PowerPoint slides (e.g. "عرض تقديمي", "slides", "شرائح عرض", "بوربوينت").
-- "exam_sim": User asks for an interview simulation, quiz, or interactive exam (e.g. "امتحان", "مقابلة عمل", "entretien", "اختبرني", "quiz").
-- "deep_research": User asks for deep research, comprehensive report, or comparative analysis with sources (e.g. "بحث عميق", "تقرير شامل", "deep research", "دراسة مفصلة").
-- "chart": User asks for a chart, graph, or statistics visualization (e.g. "رسم مبيان", "مخطط بياني", "chart").
-- "cyber_mentor": User asks about cybersecurity, vulnerability code review, defensive security, Linux commands, OR step-by-step personal tutoring. cyberUnlocked=${cyberUnlocked}.
-- "code": User asks for programming code, debugging, or scripts.
-- "homework": User asks to solve math, physics, chemistry, or school exercises.
-- "translator": User asks to translate text between languages.
-- "writer": User asks for an essay, article, email, or story.
-- "chat": General conversation, reading/summarizing uploaded PDF books/documents, vision analysis, or Q&A.
-hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)}.`;
+30-Agent Routing Rules:
+1. "autonomous": Multi-step autonomous planning & task execution ("خطط ونفذ", "plan and execute").
+2. "research": Deep internet/topic research & investigative reports ("بحث عميق", "تقرير شامل").
+3. "code": Writing, debugging, or explaining software code.
+4. "website": Building or modifying a complete website ("صاوب موقع", "بناء موقع"). hasExistingWebsite=${hasExistingWebsite}.
+5. "app_builder": Mobile (Flutter/React Native) or Desktop app architecture & code ("تطبيق هاتف", "app").
+6. "business": Startup ideas, business plans, SWOT, monetization ("مشروع تجاري", "فكرة مشروع", "business").
+7. "marketing": Ad campaigns, funnels, Facebook/TikTok/Google ads strategy ("إعلانات", "تسويق", "marketing").
+8. "seo": Google ranking, keywords, meta tags, backlinks strategy ("SEO", "تصدر نتائج البحث").
+9. "social_media": Viral posts, captions, hashtags, content calendar for Instagram/TikTok/YouTube ("سوشيال ميديا", "بوست").
+10. "content": Articles, YouTube scripts, stories, copywriting ("مقال", "سكريبت").
+11. "image": Drawing, generating art, logos, or designs ("رسم ليا", "صاوب تصويرة", "generate image").
+12. "video": Video production plans, storyboards, shot lists, Sora/Runway prompts ("فيديو", "سيناريو فيديو").
+13. "chart": Data analysis, statistics, interactive bar charts ("تحليل بيانات", "مبيان", "chart").
+14. "cyber_mentor": Defensive cybersecurity, legal code vulnerability auditing, Linux ("أمن سيبراني", "ثغرات", "لينكس").
+15. "database": SQL/NoSQL schemas, queries, optimization ("قاعدة بيانات", "SQL", "database").
+16. "automation": Workflow automation scripts, Python bots, Zapier/n8n workflows ("أتمتة", "automation").
+17. "email": Professional emails, cold outreach, inbox organization ("إيميل", "رسالة بريد").
+18. "assistant": Daily schedules, to-do lists, reminders, productivity ("نظم وقتي", "مهام", "جدول").
+19. "finance": Budgets, expense tracking, savings plans ("ميزانية", "مصاريف", "مالية").
+20. "trading": Financial market analysis, technical/fundamental research (educational, non-financial advice) ("تداول", "أسواق مالية", "كريبتو", "trading").
+21. "support": Polite customer service replies, FAQ handling ("دعم العملاء", "رد على زبون").
+22. "translator": Translating between languages ("ترجم").
+23. "document": Analyzing/creating contracts, CVs, PDF summaries ("وثيقة", "سيرة ذاتية", "PDF").
+24. "homework": Explaining lessons, math, physics, school subjects ("درس", "تمرين", "شرح").
+25. "game_dev": Building playable HTML5/Canvas/JS browser games ("لعبة", "game").
+26. "ui_ux": App wireframes, design systems, UX flows, interactive UI prototypes ("واجهة مستخدم", "UI/UX").
+27. "project_architect": Multi-file folder organization & full-stack file bundles ("تنظيم ملفات", "مشروع مقسم لملفات").
+28. "project_manager": Roadmaps, Agile sprints, milestones, KPIs ("إدارة مشروع", "خطة عمل").
+29. "slides": Presentation slide decks ("عرض تقديمي", "slides").
+30. "exam_sim": Interactive quizzes & interviews ("امتحان", "مقابلة عمل").
+Existing memory: ${JSON.stringify(currentMemory)}. hasAttachment=${hasAttachment}.`;
 
-      const raw = await callGeminiMultimodal({
+      const callFn = customCallText || callGeminiMultimodal;
+      const raw = await callFn({
         prompt: userPrompt,
         history: history.slice(-6),
         systemInstruction: plannerPrompt,
@@ -577,7 +559,7 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
       // AI Engine Provider: 'auto' | 'gemini' | 'nemotron' (NVIDIA Nemotron 3 Ultra Free)
       const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('nexus_ai_provider') || 'auto');
       const [openRouterKey, setOpenRouterKey] = useState(() => localStorage.getItem('nexus_openrouter_key') || '');
-
+      const [selectedAgentMode, setSelectedAgentMode] = useState('auto');
       // Auto-detect active provider when the user enters only one API key
       const resolveEffectiveProvider = () => {
         const hasGemini = getApiKeysPool(apiKey).length > 0;
@@ -957,7 +939,9 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
             hasAttachment: Boolean(currentAttachment),
             currentMemory: agentMemory,
             cyberUnlocked,
-            apiKey
+            forcedAgent: selectedAgentMode,
+            apiKey,
+            customCallText: generateAgentText
           });
 
           // Automatically save new memory fact if discovered
@@ -983,18 +967,28 @@ hasAttachment=${hasAttachment}. Existing memory: ${JSON.stringify(currentMemory)
           };
 
           if (selectedTool === 'image') {
-            setAgentStatus('🎨 جاري توليد الصورة الفنية بدقة 8K...');
-            const imageUrl = await callGeminiImage({
-              prompt: `${refinedPrompt}, ultra high resolution, masterpiece, cinematic lighting, highly detailed`,
-              aspectRatio: '1:1',
+            setAgentStatus('🎨 Image Generator Agent يصمم الصورة...');
+            const imageUrl = await callGeminiImageGen({
+              prompt: refinedPrompt,
               apiKey
             });
-            botMsg.content = `تفضل، ها هي الصورة اللي طلبتي:`;
+            botMsg.content = 'تفضل، ها هي الصورة التي تم تصميمها لك:';
             botMsg.imageUrl = imageUrl;
             setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
-          } else if (selectedTool === 'website') {
-            setAgentStatus('🌐 جاري هندسة وتطوير الموقع الكامل باحترافية...');
-            const websiteSystemPrompt = `You are a Principal Full-Stack Web Architect & Award-Winning UI/UX Designer.
+          } else if (selectedTool === 'website' || selectedTool === 'game_dev' || selectedTool === 'ui_ux') {
+            setAgentStatus(
+              selectedTool === 'game_dev'
+                ? '🎮 Game Developer Agent يبرمج اللعبة التفاعلية...'
+                : selectedTool === 'ui_ux'
+                ? '🎨 UI/UX Designer Agent يصمم الواجهة التفاعلية...'
+                : '🌐 Web Developer Agent يبني الموقع الكامل...'
+            );
+            const websiteSystemPrompt =
+              selectedTool === 'game_dev'
+                ? `You are an expert HTML5 Canvas & JavaScript Game Developer Agent. Build a complete, fun, immediately playable 2D browser game in a single HTML file with score tracking, sound effects (Web Audio API), keyboard + mobile touch controls, and restart button. Output ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`
+                : selectedTool === 'ui_ux'
+                ? `You are a Principal UI/UX Product Designer Agent. Build an interactive, clickable high-fidelity UI/UX prototype in a single HTML file using Tailwind CSS with dark/light toggle, interactive navigation tabs, micro-interactions, and clean typography. Output ONLY raw HTML starting with <!DOCTYPE html> and ending with </html>.`
+                : `You are a Principal Full-Stack Web Architect & Award-Winning UI/UX Designer.
 Build a complete, ultra-modern, visually stunning, interactive single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"><\/script>), Google Fonts ('Cairo' & 'Inter'), and rich vanilla JavaScript.
 Rules:
 1. Build a rich, agency-grade website: sticky glassmorphism navbar, high-impact hero with gradient accents, interactive features/services grid, interactive pricing/gallery filter, testimonials, working contact/booking form with JS toast confirmation, and footer.
@@ -1111,6 +1105,23 @@ Rules:
             setChats((prev) => prev.map((c) => (c.id === id ? { ...c, messages: [...currentMsgs, botMsg] } : c)));
 
             const roleInstructions = {
+              autonomous: `You are NexusAI Autonomous Agent (#1). Break down the user's goal into a clear Action Plan (Step 1, Step 2, Step 3...), then immediately execute and deliver the complete outputs for each step in the user's language.`,
+              research: `You are NexusAI Research Agent (#2). Conduct a deep, structured investigation with Executive Summary, Key Findings, Data Comparisons, and Actionable Conclusions in the user's language.`,
+              app_builder: `You are NexusAI App Builder Agent (#5). Architect and write complete mobile (Flutter / React Native) or desktop app code, folder structure, and UI components with clear setup instructions.`,
+              business: `You are NexusAI Business Agent (#6). Analyze business ideas, build Lean Canvas, SWOT analysis, revenue models, target audience, and go-to-market strategy.`,
+              marketing: `You are NexusAI Marketing Agent (#7). Design complete advertising campaigns, conversion funnels, ad copy hooks, targeting strategies, and budget allocation.`,
+              seo: `You are NexusAI SEO Agent (#8). Provide high-intent keywords, optimized Meta Titles/Descriptions, H1-H3 structure, technical SEO checklist, and content clusters to rank #1 on Google.`,
+              social_media: `You are NexusAI Social Media Agent (#9). Create viral content calendars, engaging hooks, captions, and hashtags tailored for TikTok, Instagram Reels, YouTube, and X.`,
+              video: `You are NexusAI Video Creator Agent (#12). Write complete video production scripts, scene-by-scene storyboards, B-roll cues, voiceover narration, and AI video generation prompts.`,
+              database: `You are NexusAI Database Agent (#15). Design normalized SQL/NoSQL schemas, ER relationships, indexes, and optimized queries with code blocks.`,
+              automation: `You are NexusAI Automation Agent (#16). Build ready-to-run automation workflows using Python scripts, webhooks, cron jobs, or n8n/Zapier logic.`,
+              email: `You are NexusAI Email Agent (#17). Draft persuasive, well-structured professional emails, cold outreach sequences, and follow-ups.`,
+              assistant: `You are NexusAI Personal Assistant Agent (#18). Organize daily schedules, prioritized to-do lists, time-blocking plans, and reminders clearly.`,
+              finance: `You are NexusAI Finance Agent (#19). Analyze budgets, categorize expenses, calculate savings ratios, and build practical financial plans.`,
+              trading: `You are NexusAI Trading Research Agent (#20). Provide objective market analysis, chart pattern explanations, risk management frameworks, and macroeconomic context (include a brief educational disclaimer).`,
+              support: `You are NexusAI Customer Support Agent (#21). Craft empathetic, clear, solution-oriented customer service responses and FAQ templates.`,
+              document: `You are NexusAI Document Agent (#23). Draft, review, or summarize formal documents, CVs, contracts, and reports with executive polish.`,
+              project_manager: `You are NexusAI Project Manager Agent (#29). Create Agile project roadmaps, sprint tasks, milestones, timelines, and KPI tracking tables.`,
               exam_sim: `You are NexusAI Interactive Exam & Job Interview Simulator. Conduct a realistic, progressive technical interview or academic exam in the user's language (Moroccan Darija, Arabic, French, or English). Ask ONE clear question at a time, wait for the user's answer, grade/evaluate their previous answer with constructive feedback, and keep score!`,
               deep_research: `You are NexusAI Deep Research Analyst. Produce a comprehensive, deeply structured investigative report in the user's language with: 1) Executive Summary, 2) Key Findings & Comparative Analysis, 3) Technical/Practical Details, 4) Actionable Recommendations & References.`,
               cyber_mentor: cyberUnlocked
@@ -1119,14 +1130,14 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
 1. **Defensive Cybersecurity & Code Auditing**: Help security analysts, law enforcement digital forensics teams, and developers audit code for vulnerabilities (SQLi, XSS, CSRF, auth flaws), understand network defense, analyze logs, and write secure patches. Always keep guidance strictly defensive, educational, and ethical.
 2. **Linux & Terminal Academy**: Teach Linux commands, bash scripting, permissions, networking, and server hardening step-by-step with clear terminal examples and mini-exercises.
 3. **Interactive Web & Coding Professor**: Whenever teaching web development or coding, explain concepts clearly step-by-step, check the student's understanding, and suggest a practical next exercise.`
-                : `You are NexusAI Personal Tutor. Teach Linux, web development, and coding step-by-step like a supportive professor. Note: For advanced Cybersecurity Auditing & Blue-Team Defense tools, politely remind the user they can unlock CyberSec Admin Mode from the sidebar using the access code.`,
+                : `You are NexusAI Personal Tutor & Legal Cybersecurity Agent. Teach Linux, web development, and defensive security concepts step-by-step like a supportive professor.`,
               code: 'You are a Principal Software Engineer and patient teacher. Write clean, production-ready code with clear step-by-step explanations in the user’s language. Wrap code in ```language blocks.',
-              homework: 'You are an expert academic tutor. Solve the exercise step-by-step with clear formulas and final verified answer in the user’s language.',
-              translator: 'You are a native-level multilingual translator (Arabic, Darija, English, French, Spanish). Translate accurately and naturally.',
-              writer: 'You are an award-winning writer and editor. Craft polished, structured content matching the requested format.',
+              homework: 'You are an expert academic tutor (#24 Education Agent). Solve the exercise or explain the lesson step-by-step with clear formulas and final verified answer in the user’s language.',
+              translator: 'You are a native-level multilingual translator (#22 Translator Agent: Arabic, Darija, English, French, Spanish). Translate accurately and naturally.',
+              writer: 'You are an award-winning writer and content creator (#10 Content Creator Agent). Craft polished, structured articles, scripts, or stories matching the requested format.',
               chat: cyberUnlocked
-                ? 'You are NexusAI Ultra Agent (CyberSec & Personal Professor Mode Active). You speak Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, teach like an encouraging personal professor, assist with defensive cybersecurity & Linux, analyze images/files, and solve complex tasks step-by-step.'
-                : 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant like ChatGPT. You understand Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, analyze images/files, teach like a supportive professor, and give smart, structured, deeply helpful answers.'
+                ? 'You are NexusAI Ultra Agent uniting 30 specialized AI agents (CyberSec & Personal Professor Mode Active). You speak Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, teach like an encouraging personal professor, assist with defensive cybersecurity & Linux, analyze images/files, and solve complex tasks step-by-step.'
+                : 'You are NexusAI Ultra Agent, an elite all-in-one AI assistant uniting 30 specialized AI agents in one system. You understand Moroccan Darija, Arabic, French, and English fluently, summarize long PDF books/documents accurately, analyze images/files, teach like a supportive professor, and give smart, structured, deeply helpful answers.'
             };
 
             const finalText = await generateAgentText({
@@ -1388,30 +1399,45 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
           {/* ============================================================== */}
           <div className="flex-1 flex flex-col min-w-0 h-full">
             {/* Top Header */}
-            <header className={`px-4 py-3 border-b flex items-center justify-between ${darkMode ? 'bg-[#080d19]/90 border-slate-800/70' : 'bg-white border-slate-200'}`}>
-              <div className="flex items-center gap-3">
+            <header className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${darkMode ? 'bg-[#080d19]/90 border-slate-800/70' : 'bg-white border-slate-200'}`}>
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <button
                   onClick={() => setSidebarMobileOpen(true)}
-                  className="md:hidden p-2 rounded-lg bg-slate-800/70 text-cyan-400"
+                  className="md:hidden p-2 rounded-lg bg-slate-800/70 text-cyan-400 shrink-0"
                 >
                   <Icon name="menu" className="w-4 h-4" />
                 </button>
-                <div className="flex items-center gap-2">
-                  <span className="font-extrabold text-sm sm:text-base">NexusAI</span>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-300 border border-cyan-500/30">
-                    {effectiveProvider === 'nemotron' ? 'Nemotron 3 Ultra (Free)' : 'Gemini 3.5 Flash Lite'}
+                <div className="flex items-center gap-2 truncate">
+                  <span className="font-extrabold text-sm sm:text-base shrink-0">NexusAI</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-300 border border-cyan-500/30 truncate">
+                    30 Agents • {effectiveProvider === 'nemotron' ? 'Nemotron 3 Ultra' : 'Gemini 3.5'}
                   </span>
                 </div>
               </div>
 
-              {getApiKeysPool(apiKey).length === 0 && !(openRouterKey && openRouterKey.trim()) && (
-                <button
-                  onClick={() => setShowSettings(true)}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 transition"
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  value={selectedAgentMode}
+                  onChange={(e) => setSelectedAgentMode(e.target.value)}
+                  title="اختر وكيلاً متخصصاً من بين 30 وكيلاً أو اتركه تلقائياً"
+                  className="max-w-[155px] sm:max-w-[220px] px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-[11px] font-bold text-cyan-300 outline-none focus:border-cyan-500"
                 >
-                  تفعيل مفتاح API
-                </button>
-              )}
+                  {SPECIALIZED_AGENTS.map((ag) => (
+                    <option key={ag.id} value={ag.id}>
+                      {ag.name}
+                    </option>
+                  ))}
+                </select>
+
+                {getApiKeysPool(apiKey).length === 0 && !(openRouterKey && openRouterKey.trim()) && (
+                  <button
+                    onClick={() => setShowSettings(true)}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs hover:bg-amber-400 transition"
+                  >
+                    مفتاح API
+                  </button>
+                )}
+              </div>
             </header>
 
             {/* Messages Feed */}
