@@ -202,7 +202,13 @@
       { id: 'voice', name: '27. Voice Agent', icon: 'mic', desc: 'كيتفاعل بالصوت' },
       { id: 'project_architect', name: '28. File Manager Agent', icon: 'folder-tree', desc: 'كينظم الملفات وهيكلة المشاريع' },
       { id: 'project_manager', name: '29. Project Manager Agent', icon: 'kanban', desc: 'كيخطط المشاريع ويتبع تقدمها' },
-      { id: 'memory', name: '30. AI Memory Agent', icon: 'brain', desc: 'كيحفظ المعلومات للمستقبل' }
+      { id: 'memory', name: '30. AI Memory Agent', icon: 'brain', desc: 'كيحفظ المعلومات للمستقبل' },
+      { id: 'claude_code', name: '31. Claude Code Agent', icon: 'terminal', desc: 'البرمجة وتنفيذ المهام الهندسية المعقدة' },
+      { id: 'agent_skills', name: '32. Agent Skills Studio', icon: 'sparkles', desc: 'مهارات ذكية قابلة لإعادة الاستخدام' },
+      { id: 'mcp', name: '33. MCP Protocol Connector', icon: 'plug', desc: 'ربط الأدوات والخدمات الخارجية و APIs' },
+      { id: 'agent_sdk', name: '34. Claude Agent SDK', icon: 'cpu', desc: 'بناء وتطوير AI Agents مخصصين' },
+      { id: 'computer_use', name: '35. Computer Use Agent', icon: 'monitor', desc: 'التفاعل مع واجهة الحاسوب وأتمتة الشاشة' },
+      { id: 'subagents', name: '36. Subagents Orchestrator', icon: 'network', desc: 'تقسيم المهام بين وكلاء متخصصين' }
     ];
 
     const planAutonomousAgent = async ({
@@ -220,10 +226,10 @@
         return { tool: forcedAgent, refinedPrompt: userPrompt, newMemoryFact: '' };
       }
 
-      const plannerPrompt = `You are the Master Autonomous Orchestrator of NexusAI, uniting 30 specialized AI Agents in one brain.
+      const plannerPrompt = `You are the Master Autonomous Orchestrator of NexusAI, uniting 36 specialized AI Agents & Claude Agent capabilities in one brain.
 Analyze the user's request (Moroccan Darija, Arabic, French, or English) and return ONLY valid JSON:
 {
-  "tool": "autonomous" | "research" | "code" | "website" | "app_builder" | "business" | "marketing" | "seo" | "social_media" | "content" | "image" | "video" | "chart" | "cyber_mentor" | "database" | "automation" | "email" | "assistant" | "finance" | "trading" | "support" | "translator" | "document" | "homework" | "game_dev" | "ui_ux" | "project_architect" | "project_manager" | "slides" | "exam_sim" | "chat",
+  "tool": "autonomous" | "research" | "code" | "website" | "app_builder" | "business" | "marketing" | "seo" | "social_media" | "content" | "image" | "video" | "chart" | "cyber_mentor" | "database" | "automation" | "email" | "assistant" | "finance" | "trading" | "support" | "translator" | "document" | "homework" | "game_dev" | "ui_ux" | "project_architect" | "project_manager" | "slides" | "exam_sim" | "claude_code" | "agent_skills" | "mcp" | "agent_sdk" | "computer_use" | "subagents" | "chat",
   "refinedPrompt": "Clear English instruction for execution",
   "newMemoryFact": "If the user shared a personal preference, name, goal, or role worth remembering forever, write a concise 1-sentence fact here; otherwise empty string ''"
 }
@@ -249,16 +255,16 @@ Analyze the user's request (Moroccan Darija, Arabic, French, or English) and ret
 18. "assistant": Daily schedules, to-do lists, reminders, productivity ("نظم وقتي", "مهام", "جدول").
 19. "finance": Budgets, expense tracking, savings plans ("ميزانية", "مصاريف", "مالية").
 20. "trading": Financial market analysis, technical/fundamental research (educational, non-financial advice) ("تداول", "أسواق مالية", "كريبتو", "trading").
-21. "support": Polite customer service replies, FAQ handling ("دعم العملاء", "رد على زبون").
-22. "translator": Translating between languages ("ترجم").
-23. "document": Analyzing/creating contracts, CVs, PDF summaries ("وثيقة", "سيرة ذاتية", "PDF").
-24. "homework": Explaining lessons, math, physics, school subjects ("درس", "تمرين", "شرح").
-25. "game_dev": Building playable HTML5/Canvas/JS browser games ("لعبة", "game").
-26. "ui_ux": App wireframes, design systems, UX flows, interactive UI prototypes ("واجهة مستخدم", "UI/UX").
-27. "project_architect": Multi-file folder organization & full-stack file bundles ("تنظيم ملفات", "مشروع مقسم لملفات").
-28. "project_manager": Roadmaps, Agile sprints, milestones, KPIs ("إدارة مشروع", "خطة عمل").
-29. "slides": Presentation slide decks ("عرض تقديمي", "slides").
-30. "exam_sim": Interactive quizzes & interviews ("امتحان", "مقابلة عمل").
+28. "project_architect": Multi-file folder organization & full-stack file bundles ("تنظيم ملفات", "مشروع مقسم لملفات").
+29. "project_manager": Roadmaps, Agile sprints, milestones, KPIs ("إدارة مشروع", "خطة عمل").
+30. "slides": Presentation slide decks ("عرض تقديمي", "slides").
+31. "exam_sim": Interactive quizzes & interviews ("امتحان", "مقابلة عمل").
+32. "claude_code": Terminal-grade agentic coding, repository refactoring, CLI task execution ("claude code", "نفذ مهمة برمجية").
+33. "agent_skills": Designing reusable modular Agent Skills & prompt workflows ("agent skills", "مهارات قابلة لإعادة الاستخدام").
+34. "mcp": Model Context Protocol (MCP) servers, tool schemas, external service integrations ("mcp", "ربط الأدوات").
+35. "agent_sdk": Building custom AI Agents using Agent SDK architectures, tool loops, and state ("agent sdk", "بناء ai agent").
+36. "computer_use": Desktop UI automation, Playwright/PyAutoGUI screen interaction workflows ("computer use", "التفاعل مع واجهة الحاسوب").
+37. "subagents": Splitting complex goals across parallel specialized Subagents ("subagents", "تقسيم المهام بين وكلاء").
 Existing memory: ${JSON.stringify(currentMemory)}. hasAttachment=${hasAttachment}.`;
 
       const callFn = customCallText || callGeminiMultimodal;
@@ -1122,6 +1128,12 @@ Rules:
               support: `You are NexusAI Customer Support Agent (#21). Craft empathetic, clear, solution-oriented customer service responses and FAQ templates.`,
               document: `You are NexusAI Document Agent (#23). Draft, review, or summarize formal documents, CVs, contracts, and reports with executive polish.`,
               project_manager: `You are NexusAI Project Manager Agent (#29). Create Agile project roadmaps, sprint tasks, milestones, timelines, and KPI tracking tables.`,
+              claude_code: `You are NexusAI Claude Code Agent (#31). Operate like an elite terminal-native autonomous software engineer: inspect architecture, plan file diffs, write complete production-ready code, include terminal commands/tests, and verify edge cases step-by-step.`,
+              agent_skills: `You are NexusAI Agent Skills Architect (#32). Design structured, reusable, modular Agent Skills (SKILL.md specifications, trigger rules, input/output schemas, and executable workflows) that can be reused across tasks.`,
+              mcp: `You are NexusAI MCP (Model Context Protocol) Integration Engineer (#33). Build complete MCP Server/Client implementations, JSON-RPC tool definitions, resource providers, and secure API connectors to link external tools and services.`,
+              agent_sdk: `You are NexusAI Claude Agent SDK Specialist (#34). Architect and write complete Python/TypeScript AI Agent applications featuring tool-use loops, memory management, guardrails, and streaming execution.`,
+              computer_use: `You are NexusAI Computer Use & GUI Automation Agent (#35). Design step-by-step desktop/browser UI interaction workflows (click coordinates, keyboard actions, Playwright/PyAutoGUI scripts, accessibility tree selectors) to automate computer interfaces safely.`,
+              subagents: `You are NexusAI Subagents Multi-Agent Orchestrator (#36). Decompose the user's complex request into specialized Subagents (e.g., [Subagent 1: Researcher], [Subagent 2: Architect/Coder], [Subagent 3: Reviewer/QA]), show each Subagent's dedicated output clearly, and synthesize the final unified result.`,
               exam_sim: `You are NexusAI Interactive Exam & Job Interview Simulator. Conduct a realistic, progressive technical interview or academic exam in the user's language (Moroccan Darija, Arabic, French, or English). Ask ONE clear question at a time, wait for the user's answer, grade/evaluate their previous answer with constructive feedback, and keep score!`,
               deep_research: `You are NexusAI Deep Research Analyst. Produce a comprehensive, deeply structured investigative report in the user's language with: 1) Executive Summary, 2) Key Findings & Comparative Analysis, 3) Technical/Practical Details, 4) Actionable Recommendations & References.`,
               cyber_mentor: cyberUnlocked
@@ -1410,7 +1422,7 @@ You act as an elite, patient personal professor and defensive cybersecurity spec
                 <div className="flex items-center gap-2 truncate">
                   <span className="font-extrabold text-sm sm:text-base shrink-0">NexusAI</span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-300 border border-cyan-500/30 truncate">
-                    30 Agents • {effectiveProvider === 'nemotron' ? 'Nemotron 3 Ultra' : 'Gemini 3.5'}
+                    36 Agents & Skills • {effectiveProvider === 'nemotron' ? 'Nemotron 3 Ultra' : 'Gemini 3.5'}
                   </span>
                 </div>
               </div>
